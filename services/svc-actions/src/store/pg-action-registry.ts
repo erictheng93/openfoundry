@@ -85,7 +85,7 @@ export class PgActionRegistry {
 
     try {
       await this.pool.query({
-        text: `INSERT INTO action_registry (rid, api_name, display_name, parameters, modified_entities, status)
+        text: `INSERT INTO action_registrations (rid, api_name, display_name, parameters, modified_entities, status)
                VALUES ($1, $2, $3, $4, $5, $6)
                ON CONFLICT (api_name) DO UPDATE SET
                  display_name = EXCLUDED.display_name,
@@ -116,7 +116,7 @@ export class PgActionRegistry {
 
   async getAction(apiName: string): Promise<RegisteredAction | undefined> {
     const { rows } = await this.pool.query<ActionRow>({
-      text: `SELECT * FROM action_registry WHERE api_name = $1`,
+      text: `SELECT * FROM action_registrations WHERE api_name = $1`,
       values: [apiName],
     });
 
@@ -132,7 +132,7 @@ export class PgActionRegistry {
 
   async listActions(): Promise<RegisteredAction[]> {
     const { rows } = await this.pool.query<ActionRow>({
-      text: `SELECT * FROM action_registry ORDER BY api_name ASC`,
+      text: `SELECT * FROM action_registrations ORDER BY api_name ASC`,
     });
 
     return rows.map((row) => {

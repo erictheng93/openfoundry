@@ -377,7 +377,8 @@ export async function pipelineRoutes(
   }>("/pipelines", {
     preHandler: requireCaller,
   }, async (request) => {
-    const visible = await filterDiscoverable(request, pipelineStore.listPipelines(), (p) => p.rid);
+    const pipelines = await pipelineStore.listPipelines();
+    const visible = await filterDiscoverable(request, pipelines, (p) => p.rid);
     const all = visible.map(serializePipeline);
     return paginateArray(all, request.query);
   });

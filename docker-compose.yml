@@ -6,12 +6,14 @@ services:
       POSTGRES_USER: openfoundry
       POSTGRES_PASSWORD: openfoundry_dev
     ports:
-      - "5434:5432"   # Exposed for local dev (services run on host, not in Docker)
+      - "${OPENFOUNDRY_BIND_HOST:-0.0.0.0}:${POSTGRES_HOST_PORT:-5434}:5432"
     networks:
       - internal
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./scripts/migrate.sql:/docker-entrypoint-initdb.d/01-schema.sql
+      - ./db/migrations/006_phase2_pipelines.sql:/docker-entrypoint-initdb.d/02-pipelines.sql:ro
+      - ./db/migrations/013_pipeline_source_ontology.sql:/docker-entrypoint-initdb.d/03-pipeline-ontology.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U openfoundry"]
       interval: 5s
@@ -20,8 +22,8 @@ services:
   openfoundry:
     build: .
     ports:
-      - "3000:3000"   # Frontend (Vite)
-      - "8080:8080"   # Gateway API
+      - "${OPENFOUNDRY_BIND_HOST:-0.0.0.0}:3000:3000"   # Frontend (Vite)
+      - "${OPENFOUNDRY_BIND_HOST:-0.0.0.0}:${GATEWAY_HOST_PORT:-8080}:8080"   # Gateway API
     # Internal service ports (8081-8092) are NOT exposed to the host.
     # Only the gateway (8080) and frontend (3000) are accessible externally.
     # This provides network-level tenant isolation — no direct access to
@@ -31,10 +33,12 @@ services:
     volumes:
       - openfoundry-data:/tmp/openfoundry-data
     environment:
-      - NODE_ENV=production
+      - NODE_ENV=${OPENFOUNDRY_NODE_ENV:-production}
+      - OAUTH_CLIENTS=${OAUTH_CLIENTS:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
-      - DATABASE_URL=postgresql://openfoundry:openfoundry@postgres:5432/openfoundry
+      - DATABASE_URL=postgresql://openfoundry:openfoundry_dev@postgres:5432/openfoundry
+      - VITE_API_URL=
     depends_on:
       postgres:
         condition: service_healthy

@@ -89,7 +89,8 @@ if [ "$RESEED" = true ]; then
   rm -f /tmp/openfoundry-data/link-store.json
   echo "-> Seeding pest control data..."
   bash "$ROOT/scripts/demo/seed-pest-control.sh" 2>&1 | grep -E "ontology|types|Inserting|links|Done|Error" | head -20
-elif [ -f /tmp/openfoundry-data/ontology-store.json ] && [ -s /tmp/openfoundry-data/ontology-store.json ]; then
+elif curl -fsS http://localhost:8081/api/v2/ontologies | \
+  python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin)["data"] else 1)'; then
   echo "-> Data persisted from previous run, skipping seed"
 else
   echo "-> Seeding pest control data..."
@@ -108,9 +109,11 @@ echo "========================================"
 echo "  OpenFoundry ready!"
 echo ""
 echo "  Console:  http://localhost:3000"
-echo "  Gateway:  http://localhost:8080"
+echo "  Gateway host port: docker compose port openfoundry 8080"
 echo ""
-echo "  Login: admin / admin123"
+if [ "${NODE_ENV:-}" != production ]; then
+  echo "  Login: admin / admin123"
+fi
 echo "========================================"
 
 # Keep the container running — wait for all background processes

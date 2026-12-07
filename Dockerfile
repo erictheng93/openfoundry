@@ -17,11 +17,14 @@ COPY . .
 # Install all workspace dependencies
 RUN pnpm install --frozen-lockfile || pnpm install
 
+# Workspace packages export compiled modules from dist.
+RUN pnpm exec turbo run build --filter='./services/*^...' --filter='@openfoundry/app-console^...'
+
 # ---------- Stage 2: Runtime (slim) ----------
 FROM node:20-alpine AS runtime
 
 RUN corepack enable && corepack prepare pnpm@10.27.0 --activate
-RUN apk add --no-cache bash curl
+RUN apk add --no-cache bash curl python3
 
 WORKDIR /app
 
@@ -34,6 +37,8 @@ RUN mkdir -p /tmp/openfoundry-data
 # Expose ports: Frontend (3000) + Gateway (8080)
 EXPOSE 3000 8080
 
-RUN chmod +x /app/docker-entrypoint.sh
+RUN sed -i 's/\r$//' /app/docker-entrypoint.sh && \
+    find /app/scripts -name '*.sh' -exec sed -i 's/\r$//' {} + && \
+    chmod +x /app/docker-entrypoint.sh
 
 ENTRYPOINT ["/app/docker-entrypoint.sh"]
