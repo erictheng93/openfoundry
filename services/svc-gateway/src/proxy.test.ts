@@ -100,6 +100,23 @@ describe("Gateway proxy routing", () => {
     });
   });
 
+  it.each([
+    { method: "POST" as const, path: "applyBatch", payload: { requests: [] } },
+    { method: "GET" as const, path: "executions?pageSize=1" },
+    { method: "GET" as const, path: "executions/execution-rid" },
+  ])("proxies ontology action $path to svc-actions", async ({ method, path, payload }) => {
+    vi.mocked(globalThis.fetch).mockResolvedValueOnce(new Response("{}"));
+    const app = await createServer({ config: TEST_CONFIG });
+    try {
+      const url = `/api/v2/ontologies/ri.123/actions/schedule-new-job/${path}`;
+      const res = await app.inject({ method, url, payload });
+      expect(res.statusCode).toBe(200);
+      expect(vi.mocked(globalThis.fetch).mock.calls[0][0]).toBe(`http://mock-actions:8083${url}`);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("proxies GET /api/v2/datasets to svc-datasets", async () => {
     const mockResponse = new Response(JSON.stringify({ datasets: [] }), {
       status: 200,

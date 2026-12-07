@@ -1,8 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import pg from "pg";
 import { PropertyType } from "@openfoundry/ontology-schema";
 import { createServer } from "../src/server.js";
 import { ActionRegistry, type RegisteredAction } from "../src/store/action-registry.js";
 import { ActionLog } from "../src/store/action-log.js";
+import { PgActionRegistry } from "../src/store/pg-action-registry.js";
+import { PgActionLog } from "../src/store/pg-action-log.js";
 import type { FastifyInstance } from "fastify";
 import {
   FileAuthorizationStore,
@@ -46,6 +49,48 @@ for (const [principalId, roleId] of [["test-viewer", "viewer"], ["test-editor", 
 }
 
 const ONTOLOGY_RID = "ri.ontology.main.ontology.test-ontology";
+
+it("awaits the asynchronous action registry and execution log in v2", async () => {
+  const pool = new pg.Pool();
+  const pgRegistry = new PgActionRegistry(pool);
+  const pgLog = new PgActionLog(pool);
+  const records = new ActionLog();
+  const action = createTestAction({
+    handler: async () => ({ result: { written: true } }),
+  });
+  vi.spyOn(pgRegistry, "getAction").mockImplementation(async (name) =>
+    name === action.apiName ? action : undefined,
+  );
+  vi.spyOn(pgLog, "logStart").mockImplementation(async (...args) => records.logStart(...args));
+  vi.spyOn(pgLog, "logComplete").mockImplementation(async (...args) => records.logComplete(...args));
+  vi.spyOn(pgLog, "listExecutions").mockImplementation(async (...args) => records.listExecutions(...args));
+  vi.spyOn(pgLog, "getExecution").mockImplementation(async (...args) => records.getExecution(...args));
+  const server = await createServer({
+    authorizationStore: authz,
+    config: TEST_CONFIG,
+    registry: pgRegistry,
+    actionLog: pgLog,
+    seedDemoActions: false,
+  });
+
+  try {
+    const url = `/api/v2/ontologies/${ONTOLOGY_RID}/actions/${action.apiName}`;
+    const payload = { parameters: { firstName: "Sam", lastName: "Test" } };
+    const validate = await server.inject({ method: "POST", url: url + "/validate", payload });
+    expect(validate.statusCode).toBe(200);
+    expect(validate.json()).toEqual({ valid: true });
+    const apply = await server.inject({ method: "POST", url: url + "/apply", payload });
+    expect(apply.statusCode).toBe(200);
+    expect(apply.json()).toMatchObject({ status: "SUCCEEDED", result: { written: true } });
+    const list = await server.inject({ url: url + "/executions" });
+    expect(list.json().data).toMatchObject([{ rid: apply.json().rid, status: "SUCCEEDED" }]);
+    const execution = await server.inject({ url: url + "/executions/" + apply.json().rid });
+    expect(execution.json()).toMatchObject({ status: "SUCCEEDED" });
+  } finally {
+    await server.close();
+    await pool.end();
+  }
+});
 
 function createTestAction(overrides: Partial<RegisteredAction> = {}): RegisteredAction {
   return {

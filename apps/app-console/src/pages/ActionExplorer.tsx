@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   Button,
   Callout,
@@ -16,6 +17,7 @@ import {
 import PageHeader from "../components/PageHeader";
 import { useApi } from "../hooks/useApi";
 import { API_BASE_URL } from "../config";
+import { describeApiError } from "../lib/apiError";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -89,12 +91,11 @@ function ExecutionForm({ action, effectiveRid }: ExecutionFormProps) {
       }
 
       const response = await fetch(
-        `${API_BASE_URL}/api/v2/ontologies/${effectiveRid}/actions/${action.apiName}/apply`,
+        `${API_BASE_URL}/api/v2/ontologies/${encodeURIComponent(effectiveRid)}/actions/${encodeURIComponent(action.apiName)}/apply`,
         {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${localStorage.getItem("token")}`,
           },
           body: JSON.stringify({ parameters: coerced }),
         },
@@ -104,16 +105,17 @@ function ExecutionForm({ action, effectiveRid }: ExecutionFormProps) {
         const data = await response.json().catch(() => null);
         setResult({ ok: true, data });
       } else {
-        let message = `HTTP ${response.status} ${response.statusText}`;
-        try {
-          const errBody = await response.json();
-          if (errBody?.message) message = errBody.message;
-          else if (errBody?.errorMessage) message = errBody.errorMessage;
-          else message = JSON.stringify(errBody, null, 2);
-        } catch {
-          // ignore parse errors
-        }
-        setResult({ ok: false, message });
+        const body = await response.json().catch(() => null) as {
+          parameters?: { validationErrors?: Array<{ message?: string }> };
+        } | null;
+        const errors = body?.parameters?.validationErrors;
+        const messages = Array.isArray(errors)
+          ? errors.map((error) => error?.message).filter(Boolean)
+          : [];
+        setResult({
+          ok: false,
+          message: messages.length ? messages.join("\n") : describeApiError(response.status, body),
+        });
       }
     } catch (err) {
       setResult({ ok: false, message: err instanceof Error ? err.message : String(err) });
@@ -152,6 +154,7 @@ function ExecutionForm({ action, effectiveRid }: ExecutionFormProps) {
                 <div style={{ flex: 1 }}>
                   {isNumeric ? (
                     <NumericInput
+                      aria-label={key}
                       fill
                       placeholder={def.description ?? key}
                       value={formValues[key] ?? ""}
@@ -160,6 +163,7 @@ function ExecutionForm({ action, effectiveRid }: ExecutionFormProps) {
                     />
                   ) : (
                     <InputGroup
+                      aria-label={key}
                       fill
                       placeholder={def.description ?? key}
                       value={formValues[key] ?? ""}
@@ -226,36 +230,29 @@ function ExecutionForm({ action, effectiveRid }: ExecutionFormProps) {
 /* ------------------------------------------------------------------ */
 
 export default function ActionExplorer() {
-  const [selectedOntologyRid, setSelectedOntologyRid] = useState<string>("");
-  const [expandedAction, setExpandedAction] = useState<string | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
   const [filter, setFilter] = useState("");
 
   // Fetch ontology list to let user pick one
-  const { data: ontologyList, loading: ontologiesLoading } =
+  const { data: ontologyList, loading: ontologiesLoading, error: ontologiesError } =
     useApi<OntologyListResponse>("/api/v2/ontologies");
 
   const ontologies = ontologyList?.data ?? [];
 
-  // Auto-select first ontology if none selected
+  const requestedRid = searchParams.get("ontology");
   const effectiveRid =
-    selectedOntologyRid || (ontologies.length > 0 ? ontologies[0].rid : "");
+    ontologies.find((ontology) => ontology.rid === requestedRid)?.rid ?? ontologies[0]?.rid ?? "";
+  const expandedAction = !requestedRid || requestedRid === effectiveRid
+    ? searchParams.get("action")
+    : null;
 
-  // Fetch action types for selected ontology
-  const { data: actionData, loading: actionsLoading } =
-    useApi<ActionTypeListResponse>(
-      effectiveRid ? `/api/v2/ontologies/${effectiveRid}/actionTypes` : "",
-    );
-
-  const actionTypes = (actionData?.data ?? []).filter((a) => {
-    if (!filter) return true;
-    const text =
-      `${a.apiName} ${a.displayName ?? ""} ${a.description ?? ""}`.toLowerCase();
-    return text.includes(filter.toLowerCase());
-  });
-
-  const toggleExpand = useCallback((apiName: string) => {
-    setExpandedAction((prev) => (prev === apiName ? null : apiName));
-  }, []);
+  const toggleExpand = (apiName: string) => {
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set("ontology", effectiveRid);
+    if (expandedAction === apiName) nextParams.delete("action");
+    else nextParams.set("action", apiName);
+    setSearchParams(nextParams, { replace: true });
+  };
 
   return (
     <>
@@ -265,8 +262,14 @@ export default function ActionExplorer() {
       <div className="toolbar">
         <div className="bp5-html-select">
           <select
+            aria-label="Ontology"
             value={effectiveRid}
-            onChange={(e) => setSelectedOntologyRid(e.target.value)}
+            onChange={(e) => {
+              const nextParams = new URLSearchParams(searchParams);
+              nextParams.set("ontology", e.target.value);
+              nextParams.delete("action");
+              setSearchParams(nextParams, { replace: true });
+            }}
           >
             {ontologies.map((o) => (
               <option key={o.rid} value={o.rid}>
@@ -287,144 +290,176 @@ export default function ActionExplorer() {
       </div>
 
       {/* Content */}
-      {ontologiesLoading || actionsLoading ? (
+      {ontologiesLoading ? (
         <Spinner size={40} />
-      ) : actionTypes.length === 0 ? (
-        <NonIdealState
-          icon="play"
-          title="No actions found"
-          description={
-            effectiveRid
-              ? "This ontology has no registered action types."
-              : "Select an ontology to view its actions."
-          }
+      ) : ontologiesError ? (
+        <Callout intent={Intent.DANGER} title="Could not load ontologies">{ontologiesError.message}</Callout>
+      ) : effectiveRid ? (
+        <OntologyActions
+          key={effectiveRid}
+          effectiveRid={effectiveRid}
+          expandedAction={expandedAction}
+          toggleExpand={toggleExpand}
+          filter={filter}
         />
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {actionTypes.map((action) => {
-            const paramEntries = Object.entries(action.parameters ?? {});
-            const isExpanded = expandedAction === action.apiName;
-
-            return (
-              <Card
-                key={action.apiName}
-                elevation={Elevation.ONE}
-                style={{ padding: "12px 16px" }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    cursor: "pointer",
-                  }}
-                  onClick={() => toggleExpand(action.apiName)}
-                >
-                  <div>
-                    <strong style={{ fontSize: "1rem" }}>
-                      {action.displayName || action.apiName}
-                    </strong>
-                    <span
-                      style={{
-                        marginLeft: 8,
-                        color: "#5c7080",
-                        fontSize: "0.85rem",
-                      }}
-                    >
-                      {action.apiName}
-                    </span>
-                    {action.status && (
-                      <Tag
-                        minimal
-                        style={{ marginLeft: 8 }}
-                        intent={
-                          action.status === "ACTIVE"
-                            ? Intent.SUCCESS
-                            : Intent.WARNING
-                        }
-                      >
-                        {action.status}
-                      </Tag>
-                    )}
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <Tag minimal round>
-                      {paramEntries.length} param
-                      {paramEntries.length !== 1 ? "s" : ""}
-                    </Tag>
-                    <Button
-                      minimal
-                      small
-                      icon={isExpanded ? "chevron-up" : "chevron-down"}
-                      onClick={(e: React.MouseEvent) => {
-                        e.stopPropagation();
-                        toggleExpand(action.apiName);
-                      }}
-                    />
-                  </div>
-                </div>
-
-                {action.description && (
-                  <p
-                    style={{
-                      margin: "4px 0 0",
-                      color: "#5c7080",
-                      fontSize: "0.85rem",
-                    }}
-                  >
-                    {action.description}
-                  </p>
-                )}
-
-                <Collapse isOpen={isExpanded} keepChildrenMounted>
-                  <div style={{ marginTop: 12 }}>
-                    {/* Parameters table */}
-                    {paramEntries.length === 0 ? (
-                      <p style={{ color: "#5c7080" }}>No parameters defined.</p>
-                    ) : (
-                      <HTMLTable bordered compact striped style={{ width: "100%" }}>
-                        <thead>
-                          <tr>
-                            <th>Parameter</th>
-                            <th>Type</th>
-                            <th>Required</th>
-                            <th>Description</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {paramEntries.map(([key, def]) => (
-                            <tr key={key}>
-                              <td>
-                                <code>{key}</code>
-                              </td>
-                              <td>
-                                <Tag minimal>{def.type}</Tag>
-                              </td>
-                              <td>
-                                {def.required ? (
-                                  <Tag intent={Intent.PRIMARY} minimal>
-                                    Yes
-                                  </Tag>
-                                ) : (
-                                  "No"
-                                )}
-                              </td>
-                              <td>{def.description ?? "-"}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </HTMLTable>
-                    )}
-
-                    {/* Execution form */}
-                    <ExecutionForm action={action} effectiveRid={effectiveRid} />
-                  </div>
-                </Collapse>
-              </Card>
-            );
-          })}
-        </div>
+        <NonIdealState icon="play" title="No ontologies found" description="Create an ontology to register actions." />
       )}
     </>
+  );
+}
+
+function OntologyActions({ effectiveRid, expandedAction, toggleExpand, filter }: {
+  effectiveRid: string;
+  expandedAction: string | null;
+  toggleExpand: (apiName: string) => void;
+  filter: string;
+}) {
+  const { data, loading, error } = useApi<ActionTypeListResponse>(
+    `/api/v2/ontologies/${encodeURIComponent(effectiveRid)}/actionTypes`,
+  );
+  if (loading) return <Spinner size={40} />;
+  if (error) return <Callout intent={Intent.DANGER} title="Could not load actions">{error.message}</Callout>;
+
+  const actionTypes = (data?.data ?? []).filter((action) =>
+    `${action.apiName} ${action.displayName ?? ""} ${action.description ?? ""}`
+      .toLowerCase().includes(filter.toLowerCase()),
+  );
+  if (actionTypes.length === 0) {
+    return (
+      <NonIdealState
+        icon="play"
+        title="No actions found"
+        description={data?.data.length ? "No action matches this filter." : "This ontology has no registered action types."}
+      />
+    );
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      {actionTypes.map((action) => {
+        const paramEntries = Object.entries(action.parameters ?? {});
+        const isExpanded = expandedAction === action.apiName;
+
+        return (
+          <Card
+            key={action.apiName}
+            elevation={Elevation.ONE}
+            style={{ padding: "12px 16px" }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                cursor: "pointer",
+              }}
+              onClick={() => toggleExpand(action.apiName)}
+            >
+              <div>
+                <strong style={{ fontSize: "1rem" }}>
+                  {action.displayName || action.apiName}
+                </strong>
+                <span
+                  style={{
+                    marginLeft: 8,
+                    color: "#5c7080",
+                    fontSize: "0.85rem",
+                  }}
+                >
+                  {action.apiName}
+                </span>
+                {action.status && (
+                  <Tag
+                    minimal
+                    style={{ marginLeft: 8 }}
+                    intent={
+                      action.status === "ACTIVE"
+                        ? Intent.SUCCESS
+                        : Intent.WARNING
+                    }
+                  >
+                    {action.status}
+                  </Tag>
+                )}
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <Tag minimal round>
+                  {paramEntries.length} param
+                  {paramEntries.length !== 1 ? "s" : ""}
+                </Tag>
+                <Button
+                  aria-label={isExpanded ? `Collapse ${action.apiName}` : `Expand ${action.apiName}`}
+                  minimal
+                  small
+                  icon={isExpanded ? "chevron-up" : "chevron-down"}
+                  onClick={(e: React.MouseEvent) => {
+                    e.stopPropagation();
+                    toggleExpand(action.apiName);
+                  }}
+                />
+              </div>
+            </div>
+
+            {action.description && (
+              <p
+                style={{
+                  margin: "4px 0 0",
+                  color: "#5c7080",
+                  fontSize: "0.85rem",
+                }}
+              >
+                {action.description}
+              </p>
+            )}
+
+            <Collapse isOpen={isExpanded} keepChildrenMounted>
+              <div style={{ marginTop: 12 }}>
+                {/* Parameters table */}
+                {paramEntries.length === 0 ? (
+                  <p style={{ color: "#5c7080" }}>No parameters defined.</p>
+                ) : (
+                  <HTMLTable bordered compact striped style={{ width: "100%" }}>
+                    <thead>
+                      <tr>
+                        <th>Parameter</th>
+                        <th>Type</th>
+                        <th>Required</th>
+                        <th>Description</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paramEntries.map(([key, def]) => (
+                        <tr key={key}>
+                          <td>
+                            <code>{key}</code>
+                          </td>
+                          <td>
+                            <Tag minimal>{def.type}</Tag>
+                          </td>
+                          <td>
+                            {def.required ? (
+                              <Tag intent={Intent.PRIMARY} minimal>
+                                Yes
+                              </Tag>
+                            ) : (
+                              "No"
+                            )}
+                          </td>
+                          <td>{def.description ?? "-"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </HTMLTable>
+                )}
+
+                {/* Execution form */}
+                <ExecutionForm action={action} effectiveRid={effectiveRid} />
+              </div>
+            </Collapse>
+          </Card>
+        );
+      })}
+    </div>
   );
 }

@@ -143,8 +143,8 @@ export async function createServer(
   await app.register(healthRoutes);
   await app.register(actionRoutes, {
     prefix: "/api/v2",
-    registry: registry as ActionRegistry,
-    log: actionLog as ActionLog,
+    registry,
+    log: actionLog,
   });
   await app.register(v1Routes, {
     prefix: "/api/v1",

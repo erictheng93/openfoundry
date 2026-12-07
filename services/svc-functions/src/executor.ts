@@ -54,8 +54,11 @@ export async function executeFunction(
     }, timeoutMs);
 
     try {
-      // Construct a function that receives `args` and `console` as parameters
-      const executor = new Function("args", "console", fn.code);
+      // Persisted ontology functions use a free `objects` variable. Bind it
+      // outside the inner function so existing local declarations still work.
+      const executor = Array.isArray(args.objects)
+        ? new Function("objects", `return function (args, console) {\n${fn.code}\n};`)(args.objects)
+        : new Function("args", "console", fn.code);
       const output = executor(args, mockConsole);
 
       // Handle async functions

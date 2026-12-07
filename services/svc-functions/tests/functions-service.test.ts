@@ -232,6 +232,24 @@ describe("Function execution", () => {
     expect(body.logs).toContain("hello world");
   });
 
+  it("makes object arguments available to existing ontology functions", async () => {
+    const createRes = await app.inject({
+      method: "POST",
+      url: "/api/v2/functions",
+      payload: makeFunction(
+        "countActiveObjects",
+        'return objects.filter(o => o.properties.status === "active").length;',
+      ),
+    });
+    const res = await app.inject({
+      method: "POST",
+      url: `/api/v2/functions/${createRes.json().rid}/execute`,
+      payload: { args: { objects: [{ properties: { status: "active" } }, { properties: { status: "inactive" } }] } },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().output).toBe(1);
+  });
+
   it("returns error when executing a disabled function", async () => {
     const createRes = await app.inject({
       method: "POST",

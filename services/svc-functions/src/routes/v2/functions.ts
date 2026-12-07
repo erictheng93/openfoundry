@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { FunctionStore } from "../../store/function-store.js";
+import type { PgFunctionStore } from "../../store/pg-function-store.js";
 import { executeFunction } from "../../executor.js";
 
 // ---------------------------------------------------------------------------
@@ -23,7 +24,7 @@ function paginate<T>(items: T[], query: { pageSize?: string; pageToken?: string 
 
 export async function functionRoutes(
   app: FastifyInstance,
-  opts: { store: FunctionStore },
+  opts: { store: FunctionStore | PgFunctionStore },
 ): Promise<void> {
   const { store } = opts;
 
@@ -31,7 +32,7 @@ export async function functionRoutes(
   app.get<{
     Querystring: { pageSize?: string; pageToken?: string };
   }>("/functions", async (request) => {
-    const all = store.listFunctions();
+    const all = await store.listFunctions();
     return paginate(all, request.query);
   });
 
@@ -46,7 +47,7 @@ export async function functionRoutes(
       returnType?: string;
     };
   }>("/functions", async (request, reply) => {
-    const fn = store.registerFunction(request.body);
+    const fn = await store.registerFunction(request.body);
     reply.status(201);
     return fn;
   });
@@ -77,7 +78,7 @@ export async function functionRoutes(
   app.delete<{
     Params: { functionRid: string };
   }>("/functions/:functionRid", async (request, reply) => {
-    store.deleteFunction(request.params.functionRid);
+    await store.deleteFunction(request.params.functionRid);
     reply.status(204);
     return;
   });
@@ -87,8 +88,8 @@ export async function functionRoutes(
     Params: { functionRid: string };
     Body: { args?: Record<string, unknown> };
   }>("/functions/:functionRid/execute", async (request) => {
-    const fn = store.getFunction(request.params.functionRid);
-    const result = await executeFunction(fn, request.body.args ?? {});
+    const fn = await store.getFunction(request.params.functionRid);
+    const result = await executeFunction(fn, request.body?.args ?? {});
     return result;
   });
 }

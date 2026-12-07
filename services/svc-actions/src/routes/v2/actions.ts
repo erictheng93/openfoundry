@@ -5,8 +5,9 @@ import {
   rejectUnsupportedOntologyScoping,
 } from "@openfoundry/errors";
 import { requirePermission } from "@openfoundry/permissions";
-import type { ActionRegistry } from "../../store/action-registry.js";
+import type { ActionRegistrySource } from "../../store/action-registry.js";
 import type { ActionLog } from "../../store/action-log.js";
+import type { PgActionLog } from "../../store/pg-action-log.js";
 import { validateActionParameters } from "../../validation.js";
 
 // ---------------------------------------------------------------------------
@@ -46,8 +47,8 @@ interface ExecutionsQuery {
 // ---------------------------------------------------------------------------
 
 export interface ActionRoutesOptions {
-  registry: ActionRegistry;
-  log: ActionLog;
+  registry: ActionRegistrySource;
+  log: ActionLog | PgActionLog;
 }
 
 export async function actionRoutes(
@@ -77,7 +78,7 @@ export async function actionRoutes(
       const { ontologyRid, actionApiName } = request.params;
       const { parameters = {} } = request.body ?? {};
 
-      const action = registry.getAction(actionApiName);
+      const action = await registry.getAction(actionApiName);
       if (!action) {
         throw notFound("Action", actionApiName);
       }
@@ -95,7 +96,7 @@ export async function actionRoutes(
       }
 
       // Execute
-      const execution = log.logStart(actionApiName, parameters);
+      const execution = await log.logStart(actionApiName, parameters);
 
       try {
         let result: Record<string, unknown> | undefined;
@@ -108,7 +109,7 @@ export async function actionRoutes(
           result = handlerResult.result;
         }
 
-        log.logComplete(execution.rid, result);
+        await log.logComplete(execution.rid, result);
 
         return reply.status(200).send({
           rid: execution.rid,
@@ -117,7 +118,7 @@ export async function actionRoutes(
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        log.logFailure(execution.rid, message);
+        await log.logFailure(execution.rid, message);
 
         return reply.status(500).send({
           errorCode: "INTERNAL",
@@ -142,7 +143,7 @@ export async function actionRoutes(
       const { actionApiName } = request.params;
       const { parameters = {} } = request.body ?? {};
 
-      const action = registry.getAction(actionApiName);
+      const action = await registry.getAction(actionApiName);
       if (!action) {
         throw notFound("Action", actionApiName);
       }
@@ -179,7 +180,7 @@ export async function actionRoutes(
         throw invalidArgument("requests", "must be an array");
       }
 
-      const action = registry.getAction(actionApiName);
+      const action = await registry.getAction(actionApiName);
       if (!action) {
         throw notFound("Action", actionApiName);
       }
@@ -197,11 +198,11 @@ export async function actionRoutes(
         // Validate
         const validation = validateActionParameters(parameters, action);
         if (!validation.valid) {
-          const execution = log.logStart(actionApiName, parameters);
+          const execution = await log.logStart(actionApiName, parameters);
           const errorMsg = validation.errors
             .map((e) => e.message)
             .join("; ");
-          log.logFailure(execution.rid, errorMsg);
+          await log.logFailure(execution.rid, errorMsg);
           results.push({
             rid: execution.rid,
             status: "FAILED",
@@ -211,7 +212,7 @@ export async function actionRoutes(
         }
 
         // Execute
-        const execution = log.logStart(actionApiName, parameters);
+        const execution = await log.logStart(actionApiName, parameters);
 
         try {
           let result: Record<string, unknown> | undefined;
@@ -224,7 +225,7 @@ export async function actionRoutes(
             result = handlerResult.result;
           }
 
-          log.logComplete(execution.rid, result);
+          await log.logComplete(execution.rid, result);
           results.push({
             rid: execution.rid,
             status: "SUCCEEDED",
@@ -232,7 +233,7 @@ export async function actionRoutes(
           });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          log.logFailure(execution.rid, message);
+          await log.logFailure(execution.rid, message);
           results.push({
             rid: execution.rid,
             status: "FAILED",
@@ -257,12 +258,12 @@ export async function actionRoutes(
       const { actionApiName } = request.params;
       const { pageSize, pageToken } = request.query;
 
-      const action = registry.getAction(actionApiName);
+      const action = await registry.getAction(actionApiName);
       if (!action) {
         throw notFound("Action", actionApiName);
       }
 
-      const result = log.listExecutions(actionApiName, {
+      const result = await log.listExecutions(actionApiName, {
         pageSize: pageSize ? parseInt(pageSize, 10) : undefined,
         pageToken,
       });
@@ -287,12 +288,12 @@ export async function actionRoutes(
     async (request, _reply) => {
       const { actionApiName, executionRid } = request.params;
 
-      const action = registry.getAction(actionApiName);
+      const action = await registry.getAction(actionApiName);
       if (!action) {
         throw notFound("Action", actionApiName);
       }
 
-      const execution = log.getExecution(executionRid);
+      const execution = await log.getExecution(executionRid);
       if (!execution) {
         throw notFound("Execution", executionRid);
       }

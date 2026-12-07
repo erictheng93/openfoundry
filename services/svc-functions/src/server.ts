@@ -109,7 +109,7 @@ export async function createServer(
 
   // -- Routes -------------------------------------------------------------
   await app.register(healthRoutes);
-  await app.register(v2Routes, { prefix: "/api/v2", store: store as FunctionStore });
+  await app.register(v2Routes, { prefix: "/api/v2", store });
 
   return app;
 }
