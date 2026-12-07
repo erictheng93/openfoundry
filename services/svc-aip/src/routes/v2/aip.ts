@@ -299,26 +299,22 @@ export async function aipRoutes(
       sessions.set(sessionId, session);
     }
 
-    // Append incoming user messages to session history
-    for (const m of messages) {
-      session.messages.push({ role: m.role, content: m.content });
-    }
-    session.updatedAt = Date.now();
-
-    // Build the full message list: system + session history
-    const systemContent = buildChatSystemPrompt(ontologyRid ?? session.ontologyRid, tools);
+    const activeOntologyRid = ontologyRid ?? session.ontologyRid;
+    const incomingMessages = messages.map(({ role, content }) => ({ role, content }));
+    const systemContent = buildChatSystemPrompt(activeOntologyRid, tools);
     const chatMessages: ChatMessage[] = [
       { role: "system", content: systemContent },
-      ...session.messages.map((m) => ({
+      ...[...session.messages, ...incomingMessages].map((m) => ({
         role: m.role as ChatMessage["role"],
         content: m.content,
       })),
     ];
 
-    const response = await llmClient.chat(chatMessages);
+    const response = await llmClient.chat(chatMessages, { ontologyRid: activeOntologyRid });
 
-    // Append assistant response to session history
-    session.messages.push({
+    session.ontologyRid = activeOntologyRid;
+    session.updatedAt = Date.now();
+    session.messages.push(...incomingMessages, {
       role: "assistant",
       content: response.message.content,
     });
@@ -489,20 +485,10 @@ function buildChatSystemPrompt(
   tools?: string[],
 ): string {
   let prompt =
-    "You are an AI assistant for the OpenFoundry data platform, " +
-    "specializing in pest control business operations in Indonesia. " +
-    "Help users explore, query, and manipulate their data ontology. " +
-    "Format your responses using markdown with bold text, bullet lists, and tables where appropriate.\n\n" +
-    "The ontology contains these object types:\n" +
-    "- **Customer** — clients with properties: customerId, fullName, email, phone, address, city, status (Active/Inactive/Suspended), contractType (Monthly/Quarterly/Annual/One-time), monthlyRate (IDR), rating (1-5), joinDate, contractEndDate\n" +
-    "- **Technician** — field technicians: technicianId, fullName, email, phone, specialization (Termite Control/Rodent Control/General Pest/Fumigation), status (Available/On Job/On Leave), rating (1-5), yearsExperience, joinDate\n" +
-    "- **ServiceJob** — pest control jobs: jobId, customerId (FK->Customer), technicianId (FK->Technician), serviceType, pestType (Termites/Cockroaches/Rodents/Bedbugs/Ants/Mosquitoes/Flies), status (scheduled/in-progress/completed/cancelled), priority (low/medium/high/urgent), scheduledDate, completedDate, estimatedCost (IDR), actualCost (IDR)\n" +
-    "- **TreatmentProduct** — chemicals and equipment: productId, productName, category (Termiticide/Insecticide/Rodenticide/Growth Regulator), unitPrice (IDR), stockQty, minStockLevel, unit (Liter/Kg), supplier\n" +
-    "- **Invoice** — billing records: invoiceId, jobId (FK->ServiceJob), customerId (FK->Customer), totalAmount (IDR), status (pending/paid/overdue/cancelled), issueDate, dueDate\n" +
-    "- **Vehicle** — fleet vehicles: vehicleId, plateNumber, type (Van/Pickup/Motorcycle), status (available/in-use/maintenance), assignedTo (technicianId), mileage (km)\n" +
-    "- **Schedule** — daily schedules: scheduleId, technicianId (FK->Technician), jobId (FK->ServiceJob), scheduledDate, status (pending/confirmed/completed/cancelled)\n\n" +
-    "Key relationships: ServiceJob references Customer and Technician; Invoice references ServiceJob and Customer; Schedule references Technician and ServiceJob; Vehicle can be assigned to a Technician.\n" +
-    "All currency values are in Indonesian Rupiah (IDR). Format large amounts with proper separators.\n";
+    "You are an AI assistant for the OpenFoundry data platform. " +
+    "Use the supplied ontology schema to explain the data model. " +
+    "State when record data is unavailable and do not invent record values or query results. " +
+    "Format responses using markdown with lists or tables where appropriate.\n";
 
   if (ontologyRid) {
     prompt += `\nYou are working within ontology: ${ontologyRid}.`;

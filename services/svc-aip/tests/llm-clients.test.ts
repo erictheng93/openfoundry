@@ -439,6 +439,45 @@ describe("OllamaClient", () => {
 // ---------------------------------------------------------------------------
 
 describe("MockLlmClient", () => {
+  it("counts active customers from every page of the selected ontology", async () => {
+    const fetchMock = mockFetchOnce({
+      data: [{ properties: { status: "active" } }, { properties: { status: "inactive" } }],
+      nextPageToken: "page-2",
+    }).mockResolvedValueOnce(Response.json({ data: [{ properties: { status: "active" } }] }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const client = new MockLlmClient();
+      const result = await client.chat([
+        { role: "system", content: "OpenFoundry ontology assistant" },
+        { role: "user", content: "How many active customers?" },
+      ], { ontologyRid: "selected-ontology" });
+
+      expect(result.message.content).toContain("**2 active customers**");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const [url, options] = fetchMock.mock.calls[1];
+      expect(url).toContain("/selected-ontology/objectSets/loadObjects");
+      expect(JSON.parse(options.body)).toMatchObject({ pageToken: "page-2" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    [200, "There are no customers in this ontology."],
+    [502, "Could not load Customer records from the ontology."],
+  ])("distinguishes empty customer data from HTTP %i failure", async (status, expected) => {
+    vi.stubGlobal("fetch", mockFetchOnce({ data: [] }, status));
+    try {
+      const result = await new MockLlmClient().chat([
+        { role: "system", content: "OpenFoundry ontology assistant" },
+        { role: "user", content: "How many customers?" },
+      ], { ontologyRid: "selected-ontology" });
+      expect(result.message.content).toBe(expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("returns deterministic chat responses", async () => {
     const client = new MockLlmClient();
     const result = await client.chat([{ role: "user", content: "hello" }]);
@@ -475,6 +514,36 @@ describe("MockLlmClient", () => {
     await client.chat(messages);
 
     expect(client.lastMessages).toEqual(messages);
+  });
+});
+
+describe("OntologyAwareLlmClient", () => {
+  it("includes wrapped metadata from the selected ontology only", async () => {
+    const fetchMock = mockFetchOnce({
+      data: [
+        { rid: "other-ontology", apiName: "other" },
+        { rid: "chosen-ontology", apiName: "chosen" },
+      ],
+    }).mockResolvedValueOnce(Response.json({
+      objectTypes: { items: [{ apiName: "Customer", properties: { id: { type: "string" } } }], total: 1 },
+      linkTypes: {
+        items: [{ apiName: "hasOrders", objectTypeApiName: "Customer", linkedObjectTypeApiName: "Order", cardinality: "ONE_TO_MANY" }],
+        total: 1,
+      },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const inner = new MockLlmClient();
+      await new OntologyAwareLlmClient(inner, "test provider")
+        .chat(TEST_MESSAGES, { ontologyRid: "chosen-ontology" });
+
+      expect(fetchMock.mock.calls[1][0]).toContain("/chosen-ontology/fullMetadata");
+      expect(inner.lastMessages[0]?.content).toContain("### Customer");
+      expect(inner.lastMessages[0]?.content).toContain("hasOrders");
+      expect(inner.lastMessages[0]?.content).not.toContain("Ontology: other");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

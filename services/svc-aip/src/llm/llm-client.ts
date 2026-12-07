@@ -8,6 +8,8 @@ export interface ChatMessage {
 }
 
 export interface ChatOptions {
+  /** Ontology whose schema and objects can ground the response. */
+  ontologyRid?: string;
   /** Maximum number of tokens to generate. */
   maxTokens?: number;
   /** Sampling temperature (0-2). */

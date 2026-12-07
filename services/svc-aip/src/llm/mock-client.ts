@@ -18,99 +18,53 @@ function has(q: string, ...keywords: string[]): boolean {
   return keywords.some((k) => q.includes(k));
 }
 
-/**
- * Try to fetch live data from svc-objects via the local service mesh.
- * Falls back to canned data when the service is unreachable.
- */
+const ONTOLOGIES_URL = "http://localhost:8080/api/v2/ontologies";
+
+class OntologyDataUnavailable extends Error {}
+
 async function fetchObjects(
   objectType: string,
+  ontologyRid?: string,
 ): Promise<Record<string, unknown>[]> {
+  const signal = AbortSignal.timeout(5000);
   try {
-    // Try well-known local svc-objects ports (direct or through gateway)
-    const urls = [
-      "http://localhost:8080/api/v2/ontologies",
-      "http://localhost:8085/api/v2/ontologies",
-    ];
-
-    for (const base of urls) {
-      try {
-        const ontRes = await fetch(base, {
-          signal: AbortSignal.timeout(2000),
-        });
-        if (!ontRes.ok) continue;
-        const ontBody = (await ontRes.json()) as {
-          data?: Array<{ rid: string }>;
-        };
-        const rid = ontBody?.data?.[0]?.rid;
-        if (!rid) continue;
-
-        const objRes = await fetch(
-          `${base.replace("/ontologies", "")}/ontologies/${rid}/objectSets/loadObjects`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              objectSet: { type: "base", objectType },
-              select: [],
-            }),
-            signal: AbortSignal.timeout(3000),
-          },
-        );
-        if (!objRes.ok) continue;
-        const objBody = (await objRes.json()) as {
-          data?: Array<{ properties?: Record<string, unknown> }>;
-        };
-        return (objBody?.data ?? []).map((o) => o.properties ?? o);
-      } catch {
-        continue;
-      }
+    let rid = ontologyRid;
+    if (!rid) {
+      const response = await fetch(ONTOLOGIES_URL, { signal });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const { data } = (await response.json()) as { data: Array<{ rid: string }> };
+      rid = data[0]?.rid;
     }
-  } catch {
-    // ignore
+    if (!rid) throw new Error("No ontology is available");
+
+    const objects: Record<string, unknown>[] = [];
+    let pageToken: string | undefined;
+    do {
+      const response = await fetch(
+        `${ONTOLOGIES_URL}/${encodeURIComponent(rid)}/objectSets/loadObjects`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ objectSet: { type: "base", objectType }, pageToken }),
+          signal,
+        },
+      );
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const page = (await response.json()) as {
+        data: Array<{ properties: Record<string, unknown> }>;
+        nextPageToken?: string;
+      };
+      objects.push(...page.data.map(({ properties }) => properties));
+      pageToken = page.nextPageToken;
+    } while (pageToken);
+    return objects;
+  } catch (cause) {
+    throw new OntologyDataUnavailable(
+      `Could not load ${objectType} records from the ontology.`,
+      { cause },
+    );
   }
-  return [];
 }
-
-// ---------------------------------------------------------------------------
-// Canned data — used when svc-objects is not reachable
-// ---------------------------------------------------------------------------
-
-const CANNED_CUSTOMERS = [
-  { customerId: "C001", name: "PT Maju Jaya", status: "Active", city: "Jakarta", monthlyRate: 2500000 },
-  { customerId: "C002", name: "CV Berkah Sentosa", status: "Active", city: "Surabaya", monthlyRate: 1800000 },
-  { customerId: "C003", name: "Hotel Bintang Lima", status: "Active", city: "Bali", monthlyRate: 4500000 },
-  { customerId: "C004", name: "Restoran Sederhana", status: "Inactive", city: "Bandung", monthlyRate: 1200000 },
-  { customerId: "C005", name: "Mall Central Park", status: "Active", city: "Jakarta", monthlyRate: 6000000 },
-];
-
-const CANNED_TECHNICIANS = [
-  { technicianId: "T001", name: "Budi Santoso", status: "Available", rating: 4.8, specialization: "Termite Control" },
-  { technicianId: "T002", name: "Andi Pratama", status: "On Job", rating: 4.5, specialization: "Rodent Control" },
-  { technicianId: "T003", name: "Dewi Sari", status: "Available", rating: 4.9, specialization: "General Pest" },
-  { technicianId: "T004", name: "Riko Hermawan", status: "On Leave", rating: 4.2, specialization: "Fumigation" },
-];
-
-const CANNED_JOBS = [
-  { jobId: "J001", customerName: "PT Maju Jaya", technicianName: "Budi Santoso", scheduledDate: "2026-03-24", pestType: "Termite", priority: "High", status: "Scheduled", amountCharged: 3500000 },
-  { jobId: "J002", customerName: "Hotel Bintang Lima", technicianName: "Dewi Sari", scheduledDate: "2026-03-24", pestType: "Cockroach", priority: "Medium", status: "In Progress", amountCharged: 2000000 },
-  { jobId: "J003", customerName: "CV Berkah Sentosa", technicianName: "Andi Pratama", scheduledDate: "2026-03-22", pestType: "Rat", priority: "High", status: "Completed", amountCharged: 2800000, customerRating: 5 },
-  { jobId: "J004", customerName: "Mall Central Park", technicianName: "Budi Santoso", scheduledDate: "2026-03-25", pestType: "Termite", priority: "Critical", status: "Scheduled", amountCharged: 5500000 },
-  { jobId: "J005", customerName: "Restoran Sederhana", technicianName: "Dewi Sari", scheduledDate: "2026-03-20", pestType: "Cockroach", priority: "Low", status: "Completed", amountCharged: 1500000, customerRating: 4 },
-];
-
-const CANNED_PRODUCTS = [
-  { productId: "P001", name: "Termidor SC", stockQty: 15, minStockLevel: 20, unit: "Liter", category: "Termiticide", supplier: "BASF" },
-  { productId: "P002", name: "Demand CS", stockQty: 45, minStockLevel: 10, unit: "Liter", category: "Insecticide", supplier: "Syngenta" },
-  { productId: "P003", name: "Contrac Blox", stockQty: 8, minStockLevel: 15, unit: "Kg", category: "Rodenticide", supplier: "Bell Labs" },
-  { productId: "P004", name: "Gentrol IGR", stockQty: 30, minStockLevel: 10, unit: "Liter", category: "Growth Regulator", supplier: "Zoecon" },
-];
-
-const CANNED_VEHICLES = [
-  { vehicleId: "V001", plateNumber: "B 1234 ABC", type: "Van", status: "available", assignedTo: null, mileage: 45200 },
-  { vehicleId: "V002", plateNumber: "B 5678 DEF", type: "Pickup", status: "in-use", assignedTo: "T001", mileage: 62800 },
-  { vehicleId: "V003", plateNumber: "B 9012 GHI", type: "Motorcycle", status: "in-use", assignedTo: "T003", mileage: 18500 },
-  { vehicleId: "V004", plateNumber: "B 3456 JKL", type: "Van", status: "maintenance", assignedTo: null, mileage: 89100 },
-];
 
 // ---------------------------------------------------------------------------
 // Smart response generator
@@ -132,12 +86,12 @@ function mdTable(headers: string[], rows: string[][]): string {
 
 async function generateSmartResponse(
   userMessage: string,
-  _conversationHistory: ChatMessage[],
+  ontologyRid?: string,
 ): Promise<string> {
   const q = norm(userMessage);
 
   // --- Greeting ---
-  if (has(q, "hello", "hi", "halo", "hey", "selamat")) {
+  if (/\b(hello|hi|halo|hey|selamat)\b/.test(q)) {
     return (
       "Hello! I'm your **Pest Control AI Assistant**. I have access to your ontology data including:\n\n" +
       "- **Customers** - client information and contracts\n" +
@@ -179,10 +133,12 @@ async function generateSmartResponse(
   }
 
   // --- Customer count ---
-  if (has(q, "how many customer", "customer count", "jumlah customer", "berapa customer", "total customer")) {
-    let customers = await fetchObjects("Customer");
-    if (customers.length === 0) customers = CANNED_CUSTOMERS;
-    const active = customers.filter((c: any) => norm(c.status ?? "") === "active");
+  const asksForActiveCustomers = has(q, "how many active customer", "active customer count");
+  if (asksForActiveCustomers || has(q, "how many customer", "customer count", "jumlah customer", "berapa customer", "total customer")) {
+    const customers = await fetchObjects("Customer", ontologyRid);
+    if (customers.length === 0) return "There are no customers in this ontology.";
+    const active = customers.filter((c) => norm(String(c.status ?? "")) === "active");
+    if (asksForActiveCustomers) return `There are **${active.length} active customers** in this ontology.`;
     return (
       `There are **${customers.length} customers** in the system:\n\n` +
       `- **${active.length}** active\n` +
@@ -193,8 +149,7 @@ async function generateSmartResponse(
 
   // --- Show customers ---
   if (has(q, "show customer", "list customer", "all customer", "tampilkan customer", "daftar customer", "semua customer")) {
-    let customers = await fetchObjects("Customer");
-    if (customers.length === 0) customers = CANNED_CUSTOMERS;
+    const customers = await fetchObjects("Customer", ontologyRid);
     const table = mdTable(
       ["ID", "Name", "Status", "City", "Monthly Rate"],
       customers.map((c: any) => [
@@ -210,8 +165,9 @@ async function generateSmartResponse(
 
   // --- Technicians ---
   if (has(q, "technician", "teknisi", "tech list", "field staff")) {
-    let techs = await fetchObjects("Technician");
-    if (techs.length === 0) techs = CANNED_TECHNICIANS;
+    const techs = await fetchObjects("Technician", ontologyRid);
+
+    if (techs.length === 0) return "There are no technicians in this ontology.";
 
     // Best technician
     if (has(q, "best", "top", "terbaik", "highest", "rating")) {
@@ -228,7 +184,7 @@ async function generateSmartResponse(
         ]),
       );
       return (
-        `The **top-rated technician** is **${best.name}** with a rating of **${best.rating}/5.0** ` +
+        `The **top-rated technician** is **${best.name}** with a stored rating of **${best.rating}** ` +
         `(specialization: ${best.specialization ?? "General"}).\n\n` +
         `**Top Technicians:**\n\n${table}`
       );
@@ -250,8 +206,7 @@ async function generateSmartResponse(
 
   // --- Pending / incomplete jobs ---
   if (has(q, "pending", "incomplete", "belum selesai", "in progress", "open job", "active job", "scheduled")) {
-    let jobs = await fetchObjects("ServiceJob");
-    if (jobs.length === 0) jobs = CANNED_JOBS;
+    const jobs = await fetchObjects("ServiceJob", ontologyRid);
     const pending = jobs.filter(
       (j: any) => norm(j.status ?? "") !== "completed" && norm(j.status ?? "") !== "cancelled",
     );
@@ -273,8 +228,7 @@ async function generateSmartResponse(
 
   // --- Completed jobs ---
   if (has(q, "completed", "selesai", "finished", "done job")) {
-    let jobs = await fetchObjects("ServiceJob");
-    if (jobs.length === 0) jobs = CANNED_JOBS;
+    const jobs = await fetchObjects("ServiceJob", ontologyRid);
     const completed = jobs.filter((j: any) => norm(j.status ?? "") === "completed");
     if (completed.length === 0) return "No completed jobs found yet.";
     const table = mdTable(
@@ -294,8 +248,7 @@ async function generateSmartResponse(
 
   // --- All jobs ---
   if (has(q, "show job", "list job", "all job", "tampilkan job", "semua job", "service job")) {
-    let jobs = await fetchObjects("ServiceJob");
-    if (jobs.length === 0) jobs = CANNED_JOBS;
+    const jobs = await fetchObjects("ServiceJob", ontologyRid);
     const table = mdTable(
       ["Job ID", "Customer", "Technician", "Date", "Pest", "Priority", "Status", "Amount"],
       jobs.map((j: any) => [
@@ -314,24 +267,24 @@ async function generateSmartResponse(
 
   // --- Revenue ---
   if (has(q, "revenue", "pendapatan", "income", "omset", "earnings", "total amount")) {
-    let jobs = await fetchObjects("ServiceJob");
-    if (jobs.length === 0) jobs = CANNED_JOBS;
+    const jobs = await fetchObjects("ServiceJob", ontologyRid);
     const completed = jobs.filter((j: any) => norm(j.status ?? "") === "completed");
     const total = completed.reduce((sum: number, j: any) => sum + (j.amountCharged ?? 0), 0);
     const avg = completed.length > 0 ? Math.round(total / completed.length) : 0;
+    const completionRate = jobs.length > 0 ? (completed.length / jobs.length) * 100 : 0;
     return (
       `**Revenue Summary:**\n\n` +
       `- Total revenue from **${completed.length} completed jobs**: **${formatRupiah(total)}**\n` +
       `- Average per job: **${formatRupiah(avg)}**\n` +
       `- Total jobs in system: **${jobs.length}**\n` +
-      `- Completion rate: **${((completed.length / jobs.length) * 100).toFixed(0)}%**`
+      `- Completion rate: **${completionRate.toFixed(0)}%**`
     );
   }
 
   // --- Low stock ---
   if (has(q, "low stock", "stok rendah", "restock", "out of stock", "stok menipis", "stock")) {
-    let products = await fetchObjects("TreatmentProduct");
-    if (products.length === 0) products = CANNED_PRODUCTS;
+    const products = await fetchObjects("TreatmentProduct", ontologyRid);
+    if (products.length === 0) return "There are no products in this ontology.";
     const low = products.filter((p: any) => (p.stockQty ?? 0) < (p.minStockLevel ?? Infinity));
     if (low.length === 0) return "All products have sufficient stock levels. No restocking needed.";
     const table = mdTable(
@@ -353,8 +306,7 @@ async function generateSmartResponse(
 
   // --- Vehicles ---
   if (has(q, "vehicle", "kendaraan", "fleet", "car", "van", "truck", "motorcycle", "plate")) {
-    let vehicles = await fetchObjects("Vehicle");
-    if (vehicles.length === 0) vehicles = CANNED_VEHICLES;
+    const vehicles = await fetchObjects("Vehicle", ontologyRid);
     const available = vehicles.filter((v: any) => norm(v.status ?? "") === "available");
     const inUse = vehicles.filter((v: any) => norm(v.status ?? "") === "in-use");
     const maintenance = vehicles.filter((v: any) => norm(v.status ?? "") === "maintenance");
@@ -380,8 +332,7 @@ async function generateSmartResponse(
 
   // --- Products ---
   if (has(q, "product", "produk", "treatment", "inventory", "chemical")) {
-    let products = await fetchObjects("TreatmentProduct");
-    if (products.length === 0) products = CANNED_PRODUCTS;
+    const products = await fetchObjects("TreatmentProduct", ontologyRid);
     const table = mdTable(
       ["ID", "Product", "Stock", "Min Stock", "Unit", "Category", "Supplier"],
       products.map((p: any) => [
@@ -399,8 +350,7 @@ async function generateSmartResponse(
 
   // --- Today's schedule ---
   if (has(q, "today", "hari ini", "schedule today", "jadwal")) {
-    let jobs = await fetchObjects("ServiceJob");
-    if (jobs.length === 0) jobs = CANNED_JOBS;
+    const jobs = await fetchObjects("ServiceJob", ontologyRid);
     const today = new Date().toISOString().slice(0, 10);
     const todayJobs = jobs.filter((j: any) => j.scheduledDate === today);
     if (todayJobs.length === 0) return `No jobs scheduled for today (${today}).`;
@@ -420,18 +370,13 @@ async function generateSmartResponse(
 
   // --- Summary / overview ---
   if (has(q, "summary", "overview", "ringkasan", "dashboard", "stats", "statistik")) {
-    let [customers, technicians, jobs, products, vehicles] = await Promise.all([
-      fetchObjects("Customer"),
-      fetchObjects("Technician"),
-      fetchObjects("ServiceJob"),
-      fetchObjects("TreatmentProduct"),
-      fetchObjects("Vehicle"),
+    const [customers, technicians, jobs, products, vehicles] = await Promise.all([
+      fetchObjects("Customer", ontologyRid),
+      fetchObjects("Technician", ontologyRid),
+      fetchObjects("ServiceJob", ontologyRid),
+      fetchObjects("TreatmentProduct", ontologyRid),
+      fetchObjects("Vehicle", ontologyRid),
     ]);
-    if (customers.length === 0) customers = CANNED_CUSTOMERS;
-    if (technicians.length === 0) technicians = CANNED_TECHNICIANS;
-    if (jobs.length === 0) jobs = CANNED_JOBS;
-    if (products.length === 0) products = CANNED_PRODUCTS;
-    if (vehicles.length === 0) vehicles = CANNED_VEHICLES;
 
     const activeCustomers = customers.filter((c: any) => norm(c.status ?? "") === "active").length;
     const availableTechs = technicians.filter((t: any) => norm(t.status ?? "") === "available").length;
@@ -477,7 +422,7 @@ export class MockLlmClient implements LlmClient {
 
   async chat(
     messages: ChatMessage[],
-    _options?: ChatOptions,
+    options?: ChatOptions,
   ): Promise<ChatResponse> {
     this.lastMessages = messages;
 
@@ -513,7 +458,13 @@ export class MockLlmClient implements LlmClient {
 
     if (isOntologyChat && !wantsStructuredJson) {
       // Generate a smart, ontology-aware response
-      const content = await generateSmartResponse(lastUserMessage, messages);
+      let content: string;
+      try {
+        content = await generateSmartResponse(lastUserMessage, options?.ontologyRid);
+      } catch (error) {
+        if (!(error instanceof OntologyDataUnavailable)) throw error;
+        content = error.message;
+      }
       const tokens = content.length;
       return {
         message: { role: "assistant", content },

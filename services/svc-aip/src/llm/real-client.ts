@@ -9,18 +9,23 @@ import type {
 // Dynamic ontology schema — fetched from the OpenFoundry API at startup
 // ---------------------------------------------------------------------------
 
-let cachedSchema: string | null = null;
-let schemaFetchedAt = 0;
+let cached: { ontologyRid?: string; schema: string; fetchedAt: number } | undefined;
 const SCHEMA_TTL_MS = 5 * 60 * 1000; // Refresh every 5 minutes
+type MetadataList<T> = T[] | { items: T[] };
+
+function metadataItems<T>(list?: MetadataList<T>): T[] {
+  return Array.isArray(list) ? list : list?.items ?? [];
+}
 
 /**
  * Fetch all ontologies and their object types from the ontology service,
  * then format as a readable schema for LLM context injection.
  */
-async function fetchOntologySchema(): Promise<string> {
+async function fetchOntologySchema(ontologyRid?: string): Promise<string> {
   const now = Date.now();
-  if (cachedSchema && now - schemaFetchedAt < SCHEMA_TTL_MS) {
-    return cachedSchema;
+  const previous = cached?.ontologyRid === ontologyRid ? cached : undefined;
+  if (previous && now - previous.fetchedAt < SCHEMA_TTL_MS) {
+    return previous.schema;
   }
 
   const ontologyUrl = process.env.ONTOLOGY_SERVICE_URL ?? "http://localhost:8081";
@@ -32,17 +37,20 @@ async function fetchOntologySchema(): Promise<string> {
 
     const sections: string[] = [];
 
-    for (const ont of ontData.data) {
-      const metaRes = await fetch(`${ontologyUrl}/api/v2/ontologies/${ont.rid}/fullMetadata`);
-      if (!metaRes.ok) continue;
+    const ontologies = ontologyRid
+      ? ontData.data.filter((ontology) => ontology.rid === ontologyRid || ontology.apiName === ontologyRid)
+      : ontData.data;
+    for (const ont of ontologies) {
+      const metaRes = await fetch(`${ontologyUrl}/api/v2/ontologies/${encodeURIComponent(ont.rid)}/fullMetadata`);
+      if (!metaRes.ok) throw new Error(`HTTP ${metaRes.status}`);
       const meta = (await metaRes.json()) as {
-        objectTypes: Array<{
+        objectTypes: MetadataList<{
           apiName: string;
           displayName?: string;
           primaryKeyApiName?: string;
           properties: Record<string, { type: string; nullable?: boolean; displayName?: string }>;
         }>;
-        linkTypes?: Array<{
+        linkTypes?: MetadataList<{
           apiName: string;
           objectTypeApiName: string;
           linkedObjectTypeApiName: string;
@@ -52,7 +60,7 @@ async function fetchOntologySchema(): Promise<string> {
 
       sections.push(`## Ontology: ${ont.displayName ?? ont.apiName}\n`);
 
-      for (const ot of meta.objectTypes) {
+      for (const ot of metadataItems(meta.objectTypes)) {
         sections.push(`### ${ot.displayName ?? ot.apiName}`);
         sections.push(`Primary key: ${ot.primaryKeyApiName ?? "id"}`);
         sections.push("| Property | Type | Nullable |");
@@ -63,22 +71,22 @@ async function fetchOntologySchema(): Promise<string> {
         sections.push("");
       }
 
-      if (meta.linkTypes && meta.linkTypes.length > 0) {
+      const linkTypes = metadataItems(meta.linkTypes);
+      if (linkTypes.length > 0) {
         sections.push("### Relationships");
-        for (const lt of meta.linkTypes) {
+        for (const lt of linkTypes) {
           sections.push(`- ${lt.objectTypeApiName} —[${lt.apiName}]→ ${lt.linkedObjectTypeApiName} (${lt.cardinality})`);
         }
         sections.push("");
       }
     }
 
-    cachedSchema = sections.join("\n");
-    schemaFetchedAt = now;
-    console.log(`[LLM] Ontology schema refreshed: ${cachedSchema.length} chars from ${ontData.data.length} ontologies`);
-    return cachedSchema;
+    const schema = sections.length > 0 ? sections.join("\n") : "No ontology schema is available.";
+    cached = { ontologyRid, schema, fetchedAt: now };
+    return schema;
   } catch (err) {
     console.warn("[LLM] Failed to fetch ontology schema, using fallback:", err);
-    return cachedSchema ?? "No ontology schema available. Answer based on general knowledge.";
+    return previous?.schema ?? "The ontology schema could not be loaded.";
   }
 }
 
@@ -91,8 +99,7 @@ async function fetchOntologySchema(): Promise<string> {
  * enrich system prompts with the full ontology schema — fetched dynamically
  * from the running ontology service.
  *
- * Supports multiple ontologies (Sanocare Kelava, Healthcare, etc.) — all
- * schemas are included so the LLM understands every object type and relationship.
+ * Includes the selected ontology's schema for scoped chat requests.
  */
 export class OntologyAwareLlmClient implements LlmClient {
   readonly inner: LlmClient;
@@ -107,7 +114,7 @@ export class OntologyAwareLlmClient implements LlmClient {
     messages: ChatMessage[],
     options?: ChatOptions,
   ): Promise<ChatResponse> {
-    const enriched = await this.enrichMessages(messages);
+    const enriched = await this.enrichMessages(messages, options?.ontologyRid);
     return this.inner.chat(enriched, options);
   }
 
@@ -115,7 +122,7 @@ export class OntologyAwareLlmClient implements LlmClient {
     return this.inner.embed(texts);
   }
 
-  private async enrichMessages(messages: ChatMessage[]): Promise<ChatMessage[]> {
+  private async enrichMessages(messages: ChatMessage[], ontologyRid?: string): Promise<ChatMessage[]> {
     const systemIdx = messages.findIndex((m) => m.role === "system");
 
     if (systemIdx >= 0) {
@@ -125,7 +132,7 @@ export class OntologyAwareLlmClient implements LlmClient {
         return messages;
       }
 
-      const schema = await fetchOntologySchema();
+      const schema = await fetchOntologySchema(ontologyRid);
 
       const enrichedMessages = [...messages];
       enrichedMessages[systemIdx] = {

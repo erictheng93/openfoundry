@@ -53,10 +53,10 @@ function detectProvider(): LlmProvider {
  * - `OPENAI_API_KEY`    → OpenAI  (wrapped with ontology schema enrichment)
  * - `ANTHROPIC_API_KEY` → Anthropic (wrapped with ontology schema enrichment)
  * - `OLLAMA_URL`        → Ollama (wrapped with ontology schema enrichment)
- * - (none)              → MockLlmClient (smart mock with canned data)
+ * - (none)              → MockLlmClient (rule-based demo responses)
  *
  * Real LLM clients (OpenAI, Anthropic, Ollama) are automatically wrapped in
- * an `OntologyAwareLlmClient` that injects the full pest control ontology
+ * an `OntologyAwareLlmClient` that injects the applicable ontology
  * schema into system prompts, so the LLM deeply understands the data model.
  */
 export function createLlmClient(options: CreateLlmClientOptions = {}): LlmClient {

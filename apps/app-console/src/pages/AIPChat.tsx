@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Button,
+  Callout,
   Card,
   Colors,
   HTMLSelect,
@@ -12,6 +13,8 @@ import {
 } from "@blueprintjs/core";
 import PageHeader from "../components/PageHeader";
 import { API_BASE_URL } from "../config";
+import { useApi } from "../hooks/useApi";
+import { apiErrorMessage } from "../lib/apiError";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -43,63 +46,18 @@ interface AipAgent {
   icon: string;
 }
 
+interface OntologySummary {
+  rid: string;
+  apiName: string;
+  displayName?: string;
+}
+
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
 /* ------------------------------------------------------------------ */
 
 function msgId(): string {
   return `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function authHeaders(): Record<string, string> {
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  const token = localStorage.getItem("token");
-  if (token) headers["Authorization"] = `Bearer ${token}`;
-  return headers;
-}
-
-/** Discover the pest-control ontology RID (cached). */
-let _cachedRid: string | null = null;
-let _allOntologies: Array<{ rid: string; displayName: string; apiName: string }> = [];
-
-async function fetchOntologies(): Promise<
-  Array<{ rid: string; displayName: string; apiName: string }>
-> {
-  if (_allOntologies.length > 0) return _allOntologies;
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v2/ontologies`, {
-      headers: authHeaders(),
-    });
-    if (!res.ok) return [];
-    const body = await res.json();
-    _allOntologies = (body?.data ?? []).map((o: any) => ({
-      rid: o.rid,
-      displayName: o.displayName ?? o.apiName ?? "Untitled",
-      apiName: o.apiName ?? "",
-    }));
-    return _allOntologies;
-  } catch {
-    return [];
-  }
-}
-
-async function getDefaultOntologyRid(): Promise<string | null> {
-  if (_cachedRid) return _cachedRid;
-  const ontologies = await fetchOntologies();
-  const pest = ontologies.find(
-    (o) =>
-      o.displayName?.toLowerCase().includes("pest") ||
-      o.apiName?.toLowerCase().includes("pest"),
-  );
-  if (pest) {
-    _cachedRid = pest.rid;
-    return pest.rid;
-  }
-  if (ontologies.length > 0) {
-    _cachedRid = ontologies[0].rid;
-    return _cachedRid;
-  }
-  return null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -482,10 +440,7 @@ const WELCOME_MESSAGE: ChatMessage = {
   id: "welcome",
   role: "assistant",
   content:
-    "Welcome to **AIP Chat** (AI Platform). I can help you query and explore your ontology data using natural language.\n\n" +
-    "Ask me anything about **customers**, **technicians**, **service jobs**, **products**, **invoices**, **vehicles**, or **schedules**.\n\n" +
-    "When an API key is configured (ANTHROPIC_API_KEY or OPENAI_API_KEY), I use a real LLM with full knowledge of your pest control ontology schema. Otherwise I use a smart mock that responds to common queries.\n\n" +
-    "Type a question below or click one of the suggestions to get started.",
+    "Select an ontology and ask a question to explore it. The demo model answers a set of common pest control questions.",
   timestamp: new Date(),
   model: "system",
 };
@@ -498,42 +453,25 @@ export default function AIPChat() {
   const [messages, setMessages] = useState<ChatMessage[]>([WELCOME_MESSAGE]);
   const [input, setInput] = useState("");
   const [thinking, setThinking] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [clearError, setClearError] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [activeModel, setActiveModel] = useState<string | null>(null);
-  const [ontologies, setOntologies] = useState<
-    Array<{ rid: string; displayName: string }>
-  >([]);
-  const [selectedOntologyRid, setSelectedOntologyRid] = useState<string>("");
-  const [agents, setAgents] = useState<AipAgent[]>([]);
+  const [selectedOntologyRid, setSelectedOntologyRid] = useState("");
   const [showAgents, setShowAgents] = useState(false);
+  const ontologyList = useApi<{ data: OntologySummary[] }>("/api/v2/ontologies", { headers: {} });
+  const agentList = useApi<{ data: AipAgent[] }>("/api/v2/aip/agents", { headers: {} });
+  const ontologies = ontologyList.data?.data ?? [];
+  const agents = agentList.data?.data ?? [];
+  const selectedOntology = ontologies.find((ontology) => ontology.rid === selectedOntologyRid) ??
+    ontologies.find((ontology) => ontology.apiName === "pest-control") ??
+    ontologies[0];
+  const ontologyRid = selectedOntology?.rid;
+  const busy = thinking || clearing;
+  const canSend = !!ontologyRid && !ontologyList.loading && !ontologyList.error && !busy;
 
   const chatAreaRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-
-  /* Load ontologies and agents on mount */
-  useEffect(() => {
-    (async () => {
-      const onts = await fetchOntologies();
-      setOntologies(onts);
-      const defaultRid = await getDefaultOntologyRid();
-      if (defaultRid) setSelectedOntologyRid(defaultRid);
-    })();
-
-    // Fetch agents
-    (async () => {
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/v2/aip/agents`, {
-          headers: authHeaders(),
-        });
-        if (res.ok) {
-          const body = await res.json();
-          setAgents(body?.data ?? []);
-        }
-      } catch {
-        // agents not available
-      }
-    })();
-  }, []);
 
   /* Auto-scroll to bottom */
   const scrollToBottom = useCallback(() => {
@@ -552,7 +490,7 @@ export default function AIPChat() {
   const handleSend = useCallback(
     async (text?: string) => {
       const query = (text ?? input).trim();
-      if (!query || thinking) return;
+      if (!query || !canSend) return;
 
       const userMsg: ChatMessage = {
         id: msgId(),
@@ -568,16 +506,16 @@ export default function AIPChat() {
       try {
         const res = await fetch(`${API_BASE_URL}/api/v2/aip/chat`, {
           method: "POST",
-          headers: authHeaders(),
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             messages: [{ role: "user", content: query }],
-            ontologyRid: selectedOntologyRid || undefined,
+            ontologyRid,
             sessionId: sessionId ?? undefined,
           }),
         });
 
         if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
+          throw new Error(await apiErrorMessage(res));
         }
 
         const data: AipChatResponse = await res.json();
@@ -602,15 +540,14 @@ export default function AIPChat() {
         };
 
         setMessages((prev) => [...prev, assistantMsg]);
-      } catch {
-        // If svc-aip is unreachable, show a helpful error
+      } catch (error) {
+        const detail = error instanceof TypeError
+          ? "Check your connection and try again."
+          : error instanceof Error ? error.message : "Try again.";
         const errMsg: ChatMessage = {
           id: msgId(),
           role: "assistant",
-          content:
-            "I was unable to reach the AIP service. Please make sure **svc-aip** is running on port 8092.\n\n" +
-            "You can start it with:\n" +
-            "```\ncd services/svc-aip && pnpm dev\n```",
+          content: `**Could not send the message.** ${detail}`,
           timestamp: new Date(),
           model: "error",
         };
@@ -620,7 +557,7 @@ export default function AIPChat() {
         inputRef.current?.focus();
       }
     },
-    [input, thinking, selectedOntologyRid, sessionId],
+    [input, canSend, ontologyRid, sessionId],
   );
 
   const handleKeyDown = useCallback(
@@ -640,21 +577,28 @@ export default function AIPChat() {
     [handleSend],
   );
 
-  const handleClearChat = useCallback(() => {
-    // If there's a session, clear it on the backend too
-    if (sessionId) {
-      fetch(`${API_BASE_URL}/api/v2/aip/sessions/${sessionId}`, {
-        method: "DELETE",
-        headers: authHeaders(),
-      }).catch(() => {});
+  const handleClearChat = useCallback(async (nextOntologyRid?: string) => {
+    if (busy) return;
+    setClearing(true);
+    setClearError(null);
+    try {
+      if (sessionId) {
+        const res = await fetch(`${API_BASE_URL}/api/v2/aip/sessions/${encodeURIComponent(sessionId)}`, {
+          method: "DELETE",
+        });
+        if (!res.ok) throw new Error(await apiErrorMessage(res));
+      }
+      setMessages([{ ...WELCOME_MESSAGE, timestamp: new Date() }]);
+      setSessionId(null);
+      setActiveModel(null);
+      setInput("");
+      if (nextOntologyRid) setSelectedOntologyRid(nextOntologyRid);
+    } catch (error) {
+      setClearError(error instanceof Error ? error.message : "Try again.");
+    } finally {
+      setClearing(false);
     }
-
-    setMessages([
-      { ...WELCOME_MESSAGE, id: msgId(), timestamp: new Date() },
-    ]);
-    setSessionId(null);
-    setActiveModel(null);
-  }, [sessionId]);
+  }, [busy, sessionId]);
 
   /* ---------------------------------------------------------------- */
   /*  Model display name                                               */
@@ -662,7 +606,7 @@ export default function AIPChat() {
 
   function modelDisplayName(model?: string | null): string {
     if (!model || model === "system") return "";
-    if (model === "error") return "Offline";
+    if (model === "error") return "Error";
     if (model === "mock-smart") return "Smart Mock (Ontology-Aware)";
     if (model === "mock") return "Mock";
     if (model.includes("gpt")) return `OpenAI ${model}`;
@@ -696,8 +640,10 @@ export default function AIPChat() {
             {ontologies.length > 0 && (
               <HTMLSelect
                 minimal
-                value={selectedOntologyRid}
-                onChange={(e) => setSelectedOntologyRid(e.target.value)}
+                aria-label="Ontology"
+                disabled={busy || ontologyList.loading || !!ontologyList.error}
+                value={ontologyRid}
+                onChange={(e) => void handleClearChat(e.target.value)}
                 style={{
                   background: "#30404D",
                   color: "#F5F8FA",
@@ -706,10 +652,9 @@ export default function AIPChat() {
                   fontSize: "0.85rem",
                 }}
               >
-                <option value="">All Ontologies</option>
                 {ontologies.map((o) => (
                   <option key={o.rid} value={o.rid}>
-                    {o.displayName}
+                    {o.displayName ?? o.apiName}
                   </option>
                 ))}
               </HTMLSelect>
@@ -737,29 +682,42 @@ export default function AIPChat() {
               onClick={() => setShowAgents((v) => !v)}
             />
 
-            {/* Connection status */}
-            <Tag
-              icon="globe-network"
-              minimal
-              intent="success"
-              round
-            >
-              Connected
-            </Tag>
-
             <Button
               icon="trash"
               text="Clear"
               minimal
               small
-              onClick={handleClearChat}
+              disabled={busy}
+              onClick={() => void handleClearChat()}
             />
           </div>
         }
       />
 
+      {ontologyList.loading && <Callout>Loading ontologies…</Callout>}
+      {ontologyList.error && (
+        <Callout intent="danger" title="Could not load ontologies">
+          {ontologyList.error.message}{" "}
+          <Button text="Retry" small onClick={ontologyList.refetch} />
+        </Callout>
+      )}
+      {!ontologyList.loading && !ontologyList.error && !ontologyRid && (
+        <Callout>No ontologies are available for chat.</Callout>
+      )}
+      {clearError && <Callout intent="danger" title="Could not clear the conversation">{clearError}</Callout>}
+      {showAgents && agentList.loading && <Callout>Loading AI agents…</Callout>}
+      {showAgents && agentList.error && (
+        <Callout intent="danger" title="Could not load AI agents">
+          {agentList.error.message}{" "}
+          <Button text="Retry" small onClick={agentList.refetch} />
+        </Callout>
+      )}
+      {showAgents && !agentList.loading && !agentList.error && agents.length === 0 && (
+        <Callout>No AI agents are available.</Callout>
+      )}
+
       {/* Agent cards panel */}
-      {showAgents && agents.length > 0 && (
+      {showAgents && !agentList.loading && !agentList.error && agents.length > 0 && (
         <Card
           style={{
             marginBottom: 12,
@@ -787,7 +745,7 @@ export default function AIPChat() {
             {agents.map((agent) => (
               <Card
                 key={agent.rid}
-                interactive
+                interactive={canSend}
                 aria-label={`${agent.displayName} agent — ${agent.description}`}
                 style={{
                   background: "#293742",
@@ -796,6 +754,7 @@ export default function AIPChat() {
                   cursor: "pointer",
                 }}
                 onClick={() => {
+                  if (!canSend) return;
                   void handleSend(
                     `Tell me about the ${agent.displayName} capabilities`,
                   );
@@ -886,8 +845,8 @@ export default function AIPChat() {
                 }}
               >
                 Natural Language Ontology Interface
-                {selectedOntologyRid
-                  ? ` | ${ontologies.find((o) => o.rid === selectedOntologyRid)?.displayName ?? "Selected"}`
+                {selectedOntology
+                  ? ` | ${selectedOntology.displayName ?? selectedOntology.apiName}`
                   : ""}
               </div>
             </div>
@@ -906,22 +865,6 @@ export default function AIPChat() {
                 Session active
               </Tag>
             )}
-            <Tag
-              minimal
-              round
-              style={{
-                background: "rgba(255,255,255,0.15)",
-                color: "#fff",
-                border: "none",
-              }}
-            >
-              <Icon
-                icon="symbol-circle"
-                size={8}
-                style={{ color: "#3DCC91", marginRight: 4 }}
-              />
-              Online
-            </Tag>
           </div>
 
           {/* -------- Chat messages -------- */}
@@ -953,19 +896,6 @@ export default function AIPChat() {
                       </div>
                     )}
 
-                    {/* Ontology badge for non-error messages */}
-                    {msg.model !== "error" && msg.id !== "welcome" && (
-                      <div
-                        style={{
-                          ...styles.modelBadge,
-                          marginTop: 2,
-                          opacity: 0.6,
-                        }}
-                      >
-                        <Icon icon="database" size={10} />
-                        Powered by Ontology
-                      </div>
-                    )}
                   </div>
                 )}
 
@@ -995,7 +925,7 @@ export default function AIPChat() {
           </div>
 
           {/* -------- Suggestion chips -------- */}
-          {messages.length <= 1 && !thinking && (
+          {messages.length <= 1 && canSend && selectedOntology?.apiName === "pest-control" && (
             <div style={styles.suggestionsRow}>
               {SUGGESTIONS.map((s) => (
                 <Tag
@@ -1020,14 +950,14 @@ export default function AIPChat() {
           {/* -------- Input bar -------- */}
           <div style={styles.inputBar}>
             <InputGroup
-              inputRef={inputRef as any}
+              inputRef={inputRef}
               fill
               large
               placeholder="Ask something about your data..."
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              disabled={thinking}
+              disabled={!canSend}
               leftIcon="search"
               aria-label="Chat message input"
               style={{
@@ -1039,7 +969,7 @@ export default function AIPChat() {
                   icon="send-message"
                   intent="primary"
                   onClick={() => void handleSend()}
-                  disabled={!input.trim() || thinking}
+                  disabled={!input.trim() || !canSend}
                   aria-label="Send message"
                 />
               }
