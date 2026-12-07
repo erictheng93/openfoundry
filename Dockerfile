@@ -1,6 +1,6 @@
 # =============================================================================
 # OpenFoundry — Single-container Docker build
-# All 9 backend services + Vite frontend in one container for easy demo usage
+# All 10 backend services + Vite frontend in one container for easy demo usage
 # =============================================================================
 
 # ---------- Stage 1: Install dependencies ----------

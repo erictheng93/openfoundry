@@ -37,10 +37,15 @@ fi
 # Start backend services using pnpm
 echo ""
 echo "-> Starting backend services..."
-SERVICES=(svc-ontology svc-objects svc-multipass svc-admin svc-actions svc-datasets svc-functions svc-aip svc-gateway)
+SERVICES=(svc-ontology svc-objects svc-multipass svc-admin svc-actions svc-datasets svc-functions svc-aip svc-sentinel svc-gateway)
 for svc in "${SERVICES[@]}"; do
-  > "/tmp/${svc}.log"
-  pnpm --filter "@openfoundry/${svc}" run dev >> "/tmp/${svc}.log" 2>&1 &
+  (
+    # Sentinel's demo scheduler expects synchronous monitor and execution stores.
+    if [ "$svc" = svc-sentinel ]; then
+      unset DATABASE_URL
+    fi
+    exec pnpm --filter "@openfoundry/${svc}" run dev
+  ) > "/tmp/${svc}.log" 2>&1 &
   echo "   $svc starting..."
 done
 
@@ -50,8 +55,8 @@ sleep 15
 # Check services by attempting HTTP connections
 echo ""
 echo "-> Service status:"
-PORTS=(8080 8081 8082 8083 8084 8085 8087 8088 8092)
-NAMES=(gateway ontology objects actions multipass datasets admin functions aip)
+PORTS=(8080 8081 8082 8083 8084 8085 8087 8088 8091 8092)
+NAMES=(gateway ontology objects actions multipass datasets admin functions sentinel aip)
 ALL_OK=true
 for i in "${!PORTS[@]}"; do
   port="${PORTS[$i]}"
