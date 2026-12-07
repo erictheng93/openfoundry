@@ -130,16 +130,16 @@ export async function createServer(
   await app.register(healthRoutes);
   await app.register(v2Routes, {
     prefix: "/api/v2",
-    monitorStore: monitorStore as MonitorStore,
-    executionLog: executionLog as ExecutionLog,
+    monitorStore,
+    executionLog,
     notificationStore,
     effectExecutor,
   });
 
   // -- Background Scheduler ------------------------------------------------
   const scheduler = new Scheduler(
-    monitorStore as MonitorStore,
-    executionLog as ExecutionLog,
+    monitorStore,
+    executionLog,
     effectExecutor,
     {
       intervalMs: 60_000, // Check every 60 seconds

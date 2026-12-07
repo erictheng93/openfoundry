@@ -7,9 +7,12 @@
  */
 
 import type { MonitorStore } from "./store/monitor-store.js";
+import type { PgMonitorStore } from "./store/pg-monitor-store.js";
+import type { PgExecutionLog } from "./store/pg-execution-log.js";
 import type { ExecutionLog } from "./store/execution-log.js";
 import type { EffectExecutor } from "./effects/effect-executor.js";
 import { DataFetcher, type ThresholdQuery } from "./data-fetcher.js";
+import { evaluateTrigger } from "./triggers/trigger-evaluator.js";
 
 export interface SchedulerConfig {
   intervalMs: number;
@@ -18,12 +21,13 @@ export interface SchedulerConfig {
 }
 
 export class Scheduler {
+  private ticking = false;
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly fetcher: DataFetcher;
 
   constructor(
-    private readonly monitorStore: MonitorStore,
-    private readonly executionLog: ExecutionLog,
+    private readonly monitorStore: MonitorStore | PgMonitorStore,
+    private readonly executionLog: ExecutionLog | PgExecutionLog,
     private readonly effectExecutor: EffectExecutor,
     private readonly config: SchedulerConfig,
   ) {
@@ -33,7 +37,9 @@ export class Scheduler {
   start(): void {
     if (this.timer) return;
     console.log(`[Scheduler] Starting — checking every ${this.config.intervalMs / 1000}s`);
-    this.timer = setInterval(() => void this.tick(), this.config.intervalMs);
+    this.timer = setInterval(() => {
+      void this.tick().catch((error) => console.error("[Scheduler] Tick failed:", error));
+    }, this.config.intervalMs);
     this.timer.unref(); // Don't prevent process exit
   }
 
@@ -49,7 +55,17 @@ export class Scheduler {
    * One scheduler tick — evaluate all active SCHEDULE monitors.
    */
   async tick(): Promise<void> {
-    const monitors = this.monitorStore.listMonitors().filter(
+    if (this.ticking) return;
+    this.ticking = true;
+    try {
+      await this.runTick();
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  private async runTick(): Promise<void> {
+    const monitors = (await this.monitorStore.listMonitors()).filter(
       (m) => m.status === "ACTIVE" && m.trigger.type === "SCHEDULE",
     );
 
@@ -59,7 +75,11 @@ export class Scheduler {
 
     for (const monitor of monitors) {
       try {
-        const shouldFire = this.shouldFireCron(monitor.trigger.config, now);
+        const { intervalMinutes } = monitor.trigger.config;
+        const trigger = intervalMinutes
+          ? { ...monitor.trigger, config: { intervalMinutes } }
+          : monitor.trigger;
+        const shouldFire = evaluateTrigger(trigger, { now }).fired;
         if (!shouldFire) continue;
 
         // Check threshold condition if present
@@ -91,11 +111,13 @@ export class Scheduler {
         if (!violated) continue;
 
         // Update last triggered
-        this.monitorStore.triggerMonitor(monitor.rid);
+        const { triggered } = await this.monitorStore.triggerMonitor(monitor.rid);
+        if (!triggered) continue;
 
         // Execute effects
         const context = {
           monitorRid: monitor.rid,
+          monitorName: monitor.name,
           triggerType: "SCHEDULE",
           timestamp: now.toISOString(),
           data: { message: alertMessage },
@@ -103,57 +125,21 @@ export class Scheduler {
         const results = await this.effectExecutor.executeAll(monitor.effects, context);
 
         // Log execution
-        const execution = this.executionLog.startExecution(monitor.rid, {
+        const execution = await this.executionLog.startExecution(monitor.rid, {
           triggerType: "SCHEDULE",
           message: alertMessage,
         });
-        this.executionLog.completeExecution(execution.rid, results);
+        await this.executionLog.completeExecution(execution.rid, results);
 
         console.log(`[Scheduler] Fired: ${monitor.name} → ${results.length} effects`);
       } catch (err) {
         console.error(`[Scheduler] Error evaluating monitor ${monitor.name}:`, err);
-        const execution = this.executionLog.startExecution(monitor.rid, { triggerType: "SCHEDULE" });
-        this.executionLog.failExecution(
+        const execution = await this.executionLog.startExecution(monitor.rid, { triggerType: "SCHEDULE" });
+        await this.executionLog.failExecution(
           execution.rid,
           err instanceof Error ? err.message : String(err),
         );
       }
     }
-  }
-
-  // Check if a cron config should fire for the given time.
-  // Supports: { cron: "star/5 * * * *" } or { intervalMinutes: 5 }
-  private shouldFireCron(config: Record<string, unknown>, now: Date): boolean {
-    const intervalMin = config.intervalMinutes as number | undefined;
-    if (intervalMin) {
-      return now.getMinutes() % intervalMin === 0;
-    }
-
-    const cron = config.cron as string | undefined;
-    if (!cron) return false;
-
-    const parts = cron.split(/\s+/);
-    if (parts.length < 5) return false;
-
-    const [minPart, hourPart, domPart, monPart, dowPart] = parts;
-    return (
-      this.matchCronField(minPart, now.getMinutes()) &&
-      this.matchCronField(hourPart, now.getHours()) &&
-      this.matchCronField(domPart, now.getDate()) &&
-      this.matchCronField(monPart, now.getMonth() + 1) &&
-      this.matchCronField(dowPart, now.getDay())
-    );
-  }
-
-  private matchCronField(pattern: string, value: number): boolean {
-    if (pattern === "*") return true;
-    if (pattern.startsWith("*/")) {
-      const step = parseInt(pattern.slice(2), 10);
-      return value % step === 0;
-    }
-    if (pattern.includes(",")) {
-      return pattern.split(",").some((p) => parseInt(p, 10) === value);
-    }
-    return parseInt(pattern, 10) === value;
   }
 }

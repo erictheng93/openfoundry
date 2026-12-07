@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import type { NotificationStore } from "../../store/notification-store.js";
+import type { NotificationStore, StoredNotification } from "../../store/notification-store.js";
 
 // ---------------------------------------------------------------------------
 // Pagination helper
@@ -28,10 +28,24 @@ export async function notificationRoutes(
 
   // List notifications
   app.get<{
-    Querystring: { pageSize?: string; pageToken?: string };
+    Querystring: {
+      pageSize?: string;
+      pageToken?: string;
+      severity?: StoredNotification["severity"];
+      read?: "true" | "false";
+    };
   }>("/notifications", async (request) => {
     const all = notificationStore.listNotifications();
-    return paginate(all, request.query);
+    const { severity, read } = request.query;
+    const filtered = all.filter((notification) =>
+      (!severity || notification.severity === severity) &&
+      (read === undefined || String(notification.read) === read),
+    );
+    return {
+      ...paginate(filtered, request.query),
+      totalCount: filtered.length,
+      unreadCount: all.filter((notification) => !notification.read).length,
+    };
   });
 
   // Mark notification as read

@@ -550,6 +550,7 @@ CREATE TABLE IF NOT EXISTS sentinel_monitors (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sentinel_monitors_status ON sentinel_monitors (status);
+ALTER TABLE sentinel_monitors ADD COLUMN IF NOT EXISTS ontology_rid TEXT;
 CREATE INDEX IF NOT EXISTS idx_sentinel_monitors_object_type ON sentinel_monitors (object_type);
 
 DROP TRIGGER IF EXISTS trg_sentinel_monitors_updated_at ON sentinel_monitors;

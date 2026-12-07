@@ -8,6 +8,7 @@ import { notFound } from "@openfoundry/errors";
 export interface StoredNotification {
   rid: string;
   monitorRid: string;
+  monitorName?: string;
   message: string;
   severity: "INFO" | "WARN" | "ERROR" | "CRITICAL";
   createdAt: string;

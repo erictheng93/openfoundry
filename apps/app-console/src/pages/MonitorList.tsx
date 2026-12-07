@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import {
   Button,
+  Callout,
   Card,
   Collapse,
   Dialog,
@@ -16,7 +17,9 @@ import {
   Tag,
 } from "@blueprintjs/core";
 import PageHeader from "../components/PageHeader";
+import PaginationControls from "../components/PaginationControls";
 import { useApi } from "../hooks/useApi";
+import { apiErrorMessage } from "../lib/apiError";
 import { API_BASE_URL } from "../config";
 
 /* ------------------------------------------------------------------ */
@@ -25,6 +28,7 @@ import { API_BASE_URL } from "../config";
 
 interface TriggerConfig {
   type: string;
+  config?: { cron?: string };
   schedule?: string;
   event?: string;
   condition?: string;
@@ -40,15 +44,16 @@ interface Monitor {
   rid: string;
   name: string;
   description?: string;
-  status: "ACTIVE" | "PAUSED";
+  status: "ACTIVE" | "PAUSED" | "ERROR";
   trigger: TriggerConfig;
   effects: Effect[];
-  lastRun?: string;
+  lastTriggeredAt?: string;
   createdAt: string;
 }
 
 interface MonitorListResponse {
   data: Monitor[];
+  nextPageToken?: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -56,67 +61,94 @@ interface MonitorListResponse {
 /* ------------------------------------------------------------------ */
 
 export default function MonitorList() {
-  const { data, loading, refetch } = useApi<MonitorListResponse>("/api/v2/monitors");
+  const [pageTokens, setPageTokens] = useState<string[]>([]);
+  const pageToken = pageTokens.at(-1);
+  const { data, loading, error, refetch } = useApi<MonitorListResponse>(
+    `/api/v2/monitors${pageToken ? `?pageToken=${encodeURIComponent(pageToken)}` : ""}`,
+  );
   const [expandedRid, setExpandedRid] = useState<string | null>(null);
+  const [changing, setChanging] = useState(false);
+  const [actionError, setActionError] = useState<{ title: string; detail: string } | null>(null);
 
   // Create dialog
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
-  const [newTriggerType, setNewTriggerType] = useState("schedule");
+  const [newObjectType, setNewObjectType] = useState("");
+  const [newOntologyRid, setNewOntologyRid] = useState("");
+  const [newTriggerType, setNewTriggerType] = useState("SCHEDULE");
   const [newSchedule, setNewSchedule] = useState("");
   const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
 
   const monitors = data?.data ?? [];
+  const nextPageToken = data?.nextPageToken;
 
   const handleCreate = useCallback(async () => {
     setCreating(true);
+    setCreateError(null);
     try {
-      await fetch(`${API_BASE_URL}/api/v2/monitors`, {
+      const response = await fetch(`${API_BASE_URL}/api/v2/monitors`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: newName,
+          name: newName.trim(),
           description: newDesc || undefined,
+          objectType: newObjectType.trim(),
+          ontologyRid: newOntologyRid.trim() || undefined,
           trigger: {
             type: newTriggerType,
-            schedule: newSchedule || undefined,
+            config: newTriggerType === "SCHEDULE" ? { cron: newSchedule.trim() } : {},
           },
           effects: [],
         }),
       });
+      if (!response.ok) {
+        setCreateError(await apiErrorMessage(response));
+        return;
+      }
       setCreateOpen(false);
       setNewName("");
       setNewDesc("");
+      setNewObjectType("");
+      setNewOntologyRid("");
       setNewSchedule("");
-      refetch();
+      if (pageToken) setPageTokens([]);
+      else refetch();
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : String(err));
     } finally {
       setCreating(false);
     }
-  }, [newName, newDesc, newTriggerType, newSchedule, refetch]);
+  }, [newName, newDesc, newObjectType, newOntologyRid, newTriggerType, newSchedule, pageToken, refetch]);
 
-  const handleToggleStatus = useCallback(
-    async (monitor: Monitor) => {
-      const newStatus = monitor.status === "ACTIVE" ? "PAUSED" : "ACTIVE";
-      await fetch(`${API_BASE_URL}/api/v2/monitors/${monitor.rid}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: newStatus }),
+  const changeMonitor = async (monitor: Monitor, method: "PUT" | "DELETE") => {
+    setActionError(null);
+    setChanging(true);
+    const removing = method === "DELETE";
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/v2/monitors/${encodeURIComponent(monitor.rid)}`,
+        removing ? { method } : {
+          method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: monitor.status === "ACTIVE" ? "PAUSED" : "ACTIVE" }),
+        },
+      );
+      if (!response.ok) throw new Error(await apiErrorMessage(response));
+      if (removing && pageToken && monitors.length === 1) {
+        setPageTokens((tokens) => tokens.slice(0, -1));
+      } else {
+        refetch();
+      }
+    } catch (cause) {
+      setActionError({
+        title: removing ? "Could not delete monitor" : "Could not update monitor",
+        detail: cause instanceof Error ? cause.message : String(cause),
       });
-      refetch();
-    },
-    [refetch],
-  );
-
-  const handleDelete = useCallback(
-    async (rid: string) => {
-      await fetch(`${API_BASE_URL}/api/v2/monitors/${rid}`, {
-        method: "DELETE",
-      });
-      refetch();
-    },
-    [refetch],
-  );
+    } finally {
+      setChanging(false);
+    }
+  };
 
   return (
     <>
@@ -133,8 +165,11 @@ export default function MonitorList() {
       />
 
       {/* Content */}
+      {actionError && <Callout intent="danger" title={actionError.title}>{actionError.detail}</Callout>}
       {loading ? (
         <Spinner size={40} />
+      ) : error ? (
+        <Callout intent="danger" title="Could not load monitors">{error.message}</Callout>
       ) : monitors.length === 0 ? (
         <NonIdealState
           icon="eye-open"
@@ -153,6 +188,7 @@ export default function MonitorList() {
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {monitors.map((mon) => {
             const isExpanded = expandedRid === mon.rid;
+            const schedule = mon.trigger.config?.cron ?? mon.trigger.schedule;
 
             return (
               <Card
@@ -186,8 +222,10 @@ export default function MonitorList() {
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <Switch
+                      aria-label={`Enable ${mon.name}`}
+                      disabled={changing}
                       checked={mon.status === "ACTIVE"}
-                      onChange={() => handleToggleStatus(mon)}
+                      onChange={() => void changeMonitor(mon, "PUT")}
                       innerLabel="off"
                       innerLabelChecked="on"
                       style={{ marginBottom: 0 }}
@@ -196,6 +234,7 @@ export default function MonitorList() {
                       minimal
                       small
                       icon={isExpanded ? "chevron-up" : "chevron-down"}
+                      aria-label={isExpanded ? `Hide details for ${mon.name}` : `Show details for ${mon.name}`}
                       onClick={() =>
                         setExpandedRid(isExpanded ? null : mon.rid)
                       }
@@ -204,8 +243,10 @@ export default function MonitorList() {
                       minimal
                       small
                       icon="trash"
+                      aria-label={`Delete ${mon.name}`}
+                      disabled={changing}
                       intent={Intent.DANGER}
-                      onClick={() => handleDelete(mon.rid)}
+                      onClick={() => void changeMonitor(mon, "DELETE")}
                     />
                   </div>
                 </div>
@@ -215,9 +256,9 @@ export default function MonitorList() {
                   <Tag minimal icon="lightning">
                     {mon.trigger.type}
                   </Tag>
-                  {mon.trigger.schedule && (
+                  {schedule && (
                     <Tag minimal>
-                      {mon.trigger.schedule}
+                      {schedule}
                     </Tag>
                   )}
                   {mon.trigger.event && (
@@ -280,7 +321,7 @@ export default function MonitorList() {
                     )}
 
                     {/* Last Run */}
-                    {mon.lastRun && (
+                    {mon.lastTriggeredAt && (
                       <p
                         style={{
                           marginTop: 10,
@@ -288,7 +329,7 @@ export default function MonitorList() {
                           color: "#5c7080",
                         }}
                       >
-                        Last run: {new Date(mon.lastRun).toLocaleString()}
+                        Last run: <time dateTime={mon.lastTriggeredAt}>{new Date(mon.lastTriggeredAt).toLocaleString()}</time>
                       </p>
                     )}
                   </div>
@@ -309,14 +350,25 @@ export default function MonitorList() {
           })}
         </div>
       )}
+      {!loading && !error && (pageToken || nextPageToken) && (
+        <PaginationControls
+          hasPrevious={!!pageToken}
+          hasNext={!!nextPageToken}
+          onPrevious={() => setPageTokens((tokens) => tokens.slice(0, -1))}
+          onNext={() => {
+            if (nextPageToken) setPageTokens((tokens) => [...tokens, nextPageToken]);
+          }}
+        />
+      )}
 
       {/* Create Monitor Dialog */}
       <Dialog
         isOpen={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={() => { setCreateOpen(false); setCreateError(null); }}
         title="Create Monitor"
       >
         <DialogBody>
+          {createError && <Callout intent="danger" title="Could not create monitor">{createError}</Callout>}
           <FormGroup label="Name" labelFor="mon-name">
             <InputGroup
               id="mon-name"
@@ -333,22 +385,41 @@ export default function MonitorList() {
               onChange={(e) => setNewDesc(e.target.value)}
             />
           </FormGroup>
-          <FormGroup label="Trigger Type" labelFor="mon-trigger">
+          <FormGroup label="Object Type API Name" labelFor="mon-object-type">
+            <InputGroup
+              id="mon-object-type"
+              placeholder="Customer"
+              value={newObjectType}
+              onChange={(e) => setNewObjectType(e.target.value)}
+            />
+          </FormGroup>
+          <FormGroup label="Ontology RID (optional)" labelFor="mon-ontology-rid">
+            <InputGroup
+              id="mon-ontology-rid"
+              value={newOntologyRid}
+              onChange={(e) => setNewOntologyRid(e.target.value)}
+            />
+          </FormGroup>
+          <FormGroup
+            label="Trigger Type"
+            labelFor="mon-trigger"
+            helperText={newTriggerType !== "SCHEDULE" ? "Use the API to trigger this monitor." : undefined}
+          >
             <div className="bp5-html-select">
               <select
                 id="mon-trigger"
                 value={newTriggerType}
                 onChange={(e) => setNewTriggerType(e.target.value)}
               >
-                <option value="schedule">Schedule (Cron)</option>
-                <option value="event">Event</option>
-                <option value="condition">Condition</option>
+                <option value="SCHEDULE">Schedule (Cron)</option>
+                <option value="OBJECT_CHANGED">Event</option>
+                <option value="PROPERTY_THRESHOLD">Condition</option>
               </select>
               <span className="bp5-icon bp5-icon-double-caret-vertical" />
             </div>
           </FormGroup>
-          {newTriggerType === "schedule" && (
-            <FormGroup label="Schedule (Cron Expression)" labelFor="mon-schedule">
+          {newTriggerType === "SCHEDULE" && (
+            <FormGroup label="Schedule (Cron Expression)" labelFor="mon-schedule" helperText="Five cron fields in UTC.">
               <InputGroup
                 id="mon-schedule"
                 placeholder="0 */5 * * *"
@@ -361,12 +432,16 @@ export default function MonitorList() {
         <DialogFooter
           actions={
             <>
-              <Button text="Cancel" onClick={() => setCreateOpen(false)} />
+              <Button text="Cancel" onClick={() => { setCreateOpen(false); setCreateError(null); }} />
               <Button
                 intent={Intent.PRIMARY}
                 text="Create"
                 loading={creating}
-                disabled={!newName}
+                disabled={
+                  !newName.trim() ||
+                  !newObjectType.trim() ||
+                  (newTriggerType === "SCHEDULE" && !newSchedule.trim())
+                }
                 onClick={handleCreate}
               />
             </>

@@ -6,6 +6,7 @@ import type {
   CreateMonitorInput,
   UpdateMonitorInput,
   TriggerDef,
+  TriggerMonitorResult,
   EffectDef,
 } from "./monitor-store.js";
 
@@ -18,7 +19,8 @@ interface MonitorRow {
   name: string;
   description: string | null;
   object_type: string;
-  trigger: TriggerDef;
+  ontology_rid: string | null;
+  trigger_def: TriggerDef;
   effects: EffectDef[];
   status: string;
   last_triggered_at: string | null;
@@ -36,8 +38,9 @@ function rowToMonitor(row: MonitorRow): StoredMonitor {
     name: row.name,
     description: row.description ?? undefined,
     objectType: row.object_type,
-    trigger: row.trigger,
-    effects: row.effects ?? [],
+    ontologyRid: row.ontology_rid ?? undefined,
+    trigger: row.trigger_def,
+    effects: Array.isArray(row.effects) ? row.effects : [],
     status: row.status as StoredMonitor["status"],
     lastTriggeredAt: row.last_triggered_at ?? undefined,
     createdAt: row.created_at,
@@ -69,14 +72,15 @@ export class PgMonitorStore {
 
     try {
       const { rows } = await this.pool.query<MonitorRow>({
-        text: `INSERT INTO monitors (rid, name, description, object_type, trigger, effects, status)
-               VALUES ($1, $2, $3, $4, $5, $6, $7)
+        text: `INSERT INTO sentinel_monitors (rid, name, description, object_type, ontology_rid, trigger_def, effects, status)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                RETURNING *`,
         values: [
           rid,
           input.name,
           input.description ?? null,
           input.objectType,
+          input.ontologyRid ?? null,
           JSON.stringify(input.trigger),
           JSON.stringify(input.effects),
           "ACTIVE",
@@ -94,7 +98,7 @@ export class PgMonitorStore {
 
   async getMonitor(rid: string): Promise<StoredMonitor> {
     const { rows } = await this.pool.query<MonitorRow>({
-      text: `SELECT * FROM monitors WHERE rid = $1`,
+      text: `SELECT * FROM sentinel_monitors WHERE rid = $1`,
       values: [rid],
     });
 
@@ -106,7 +110,7 @@ export class PgMonitorStore {
 
   async listMonitors(): Promise<StoredMonitor[]> {
     const { rows } = await this.pool.query<MonitorRow>({
-      text: `SELECT * FROM monitors ORDER BY created_at ASC`,
+      text: `SELECT * FROM sentinel_monitors ORDER BY rid`,
     });
 
     return rows.map(rowToMonitor);
@@ -135,9 +139,14 @@ export class PgMonitorStore {
       sets.push(`object_type = $${idx}`);
       values.push(input.objectType);
     }
+    if (input.ontologyRid !== undefined) {
+      idx++;
+      sets.push(`ontology_rid = $${idx}`);
+      values.push(input.ontologyRid);
+    }
     if (input.trigger !== undefined) {
       idx++;
-      sets.push(`trigger = $${idx}`);
+      sets.push(`trigger_def = $${idx}`);
       values.push(JSON.stringify(input.trigger));
     }
     if (input.effects !== undefined) {
@@ -157,7 +166,7 @@ export class PgMonitorStore {
     values.push(rid);
 
     const { rows } = await this.pool.query<MonitorRow>({
-      text: `UPDATE monitors SET ${sets.join(", ")} WHERE rid = $${idx} RETURNING *`,
+      text: `UPDATE sentinel_monitors SET ${sets.join(", ")} WHERE rid = $${idx} RETURNING *`,
       values,
     });
 
@@ -169,7 +178,7 @@ export class PgMonitorStore {
 
   async deleteMonitor(rid: string): Promise<void> {
     const result = await this.pool.query({
-      text: `DELETE FROM monitors WHERE rid = $1`,
+      text: `DELETE FROM sentinel_monitors WHERE rid = $1`,
       values: [rid],
     });
 
@@ -178,18 +187,16 @@ export class PgMonitorStore {
     }
   }
 
-  async triggerMonitor(rid: string): Promise<StoredMonitor> {
+  async triggerMonitor(rid: string): Promise<TriggerMonitorResult> {
     const { rows } = await this.pool.query<MonitorRow>({
-      text: `UPDATE monitors
+      text: `UPDATE sentinel_monitors
              SET last_triggered_at = NOW(), updated_at = NOW()
-             WHERE rid = $1
+             WHERE rid = $1 AND status <> 'PAUSED'
              RETURNING *`,
       values: [rid],
     });
 
-    if (rows.length === 0) {
-      throw notFound("Monitor", rid);
-    }
-    return rowToMonitor(rows[0]);
+    if (rows.length === 0) return { monitor: await this.getMonitor(rid), triggered: false };
+    return { monitor: rowToMonitor(rows[0]), triggered: true };
   }
 }

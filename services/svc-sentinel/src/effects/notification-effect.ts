@@ -14,6 +14,7 @@ export interface NotificationEffectConfig {
 
 export interface NotificationEffectContext {
   monitorRid: string;
+  monitorName?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -30,6 +31,7 @@ export function executeNotificationEffect(
 ): EffectResult {
   const notification: Omit<StoredNotification, "rid"> = {
     monitorRid: context.monitorRid,
+    monitorName: context.monitorName,
     message: config.message,
     severity: config.severity ?? "INFO",
     createdAt: new Date().toISOString(),

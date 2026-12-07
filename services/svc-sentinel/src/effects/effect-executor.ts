@@ -31,6 +31,7 @@ import {
 
 export interface EffectExecutionContext {
   monitorRid: string;
+  monitorName?: string;
   triggerType: string;
   timestamp: string;
   data?: Record<string, unknown>;

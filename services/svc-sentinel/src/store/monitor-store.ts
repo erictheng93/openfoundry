@@ -48,6 +48,11 @@ export interface UpdateMonitorInput {
   status?: "ACTIVE" | "PAUSED" | "ERROR";
 }
 
+export interface TriggerMonitorResult {
+  monitor: StoredMonitor;
+  triggered: boolean;
+}
+
 // ---------------------------------------------------------------------------
 // MonitorStore — in-memory storage for sentinel monitors
 // ---------------------------------------------------------------------------
@@ -118,10 +123,11 @@ export class MonitorStore {
     this.monitors.delete(rid);
   }
 
-  triggerMonitor(rid: string): StoredMonitor {
+  triggerMonitor(rid: string): TriggerMonitorResult {
     const monitor = this.getMonitor(rid);
+    if (monitor.status === "PAUSED") return { monitor, triggered: false };
     monitor.lastTriggeredAt = new Date().toISOString();
     monitor.updatedAt = monitor.lastTriggeredAt;
-    return monitor;
+    return { monitor, triggered: true };
   }
 }

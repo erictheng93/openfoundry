@@ -194,6 +194,42 @@ describe("Monitor CRUD", () => {
 // -------------------------------------------------------------------------
 
 describe("Monitor trigger and execution", () => {
+  it("rejects invalid schedules on create and update", async () => {
+    const monitor = makeMonitor("invalid-schedule");
+    const create = await app.inject({
+      method: "POST",
+      url: "/api/v2/monitors",
+      payload: { ...monitor, trigger: { type: "SCHEDULE", config: { cron: "not-a-cron" } } },
+    });
+    expect(create.statusCode).toBe(400);
+    expect(create.json().errorName).toBe("InvalidArgument");
+
+    const valid = await app.inject({
+      method: "POST",
+      url: "/api/v2/monitors",
+      payload: { ...monitor, trigger: { type: "SCHEDULE", config: { cron: "*/5 0-12 * * 1-5" } } },
+    });
+    expect(valid.statusCode).toBe(201);
+    const url = `/api/v2/monitors/${valid.json().rid}`;
+    const update = await app.inject({
+      method: "PUT",
+      url,
+      payload: { trigger: { type: "SCHEDULE", config: { cron: "*/0 25 * * 1-5" } } },
+    });
+    expect(update.statusCode).toBe(400);
+    expect((await app.inject(url)).json().trigger.config.cron).toBe("*/5 0-12 * * 1-5");
+  });
+
+  it("skips a paused monitor without recording an execution or updating its last trigger", async () => {
+    const monitor = monitorStore.createMonitor(makeMonitor("paused-monitor"));
+    monitorStore.updateMonitor(monitor.rid, { status: "PAUSED" });
+    const res = await app.inject({ method: "POST", url: `/api/v2/monitors/${monitor.rid}/trigger` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().monitor.lastTriggeredAt).toBeUndefined();
+    expect(executionLog.listExecutions(monitor.rid)).toEqual([]);
+    expect(notificationStore.listNotifications()).toEqual([]);
+  });
+
   it("POST /api/v2/monitors/:monitorRid/trigger executes a monitor", async () => {
     const createRes = await app.inject({
       method: "POST",
@@ -346,6 +382,8 @@ describe("NOTIFICATION effect execution", () => {
     expect(notifications[0].message).toBe("Something changed");
     expect(notifications[0].severity).toBe("WARN");
     expect(notifications[0].monitorRid).toBe(rid);
+    expect(notifications[0].monitorName).toBe(createRes.json().name);
+    expect(Date.parse(notifications[0].createdAt)).not.toBeNaN();
     expect(notifications[0].read).toBe(false);
 
     // Mark as read
@@ -356,6 +394,25 @@ describe("NOTIFICATION effect execution", () => {
     });
     expect(readRes.statusCode).toBe(200);
     expect(readRes.json().read).toBe(true);
+  });
+
+  it("filters before paginating and reports unread notifications across pages", async () => {
+    const sample = { monitorRid: "test-monitor", message: "Ping", createdAt: new Date().toISOString() };
+    notificationStore.addNotification({ ...sample, severity: "INFO", read: false });
+    notificationStore.addNotification({ ...sample, severity: "WARN", read: true });
+    const first = notificationStore.addNotification({ ...sample, severity: "WARN", read: false });
+    const second = notificationStore.addNotification({ ...sample, severity: "WARN", read: false });
+    const url = "/api/v2/notifications?severity=WARN&read=false&pageSize=1";
+
+    const page = await app.inject(url);
+    expect(page.statusCode).toBe(200);
+    expect(page.json()).toMatchObject({
+      data: [{ rid: first.rid }], totalCount: 2, unreadCount: 3, nextPageToken: "1",
+    });
+    const next = await app.inject(`${url}&pageToken=${page.json().nextPageToken}`);
+    expect(next.statusCode).toBe(200);
+    expect(next.json()).toMatchObject({ data: [{ rid: second.rid }], totalCount: 2, unreadCount: 3 });
+    expect(next.json()).not.toHaveProperty("nextPageToken");
   });
 
   it("marks every notification read in one call", async () => {

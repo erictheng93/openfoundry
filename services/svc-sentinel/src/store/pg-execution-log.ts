@@ -52,7 +52,7 @@ export class PgExecutionLog {
     const rid = generateRid("sentinel", "execution").toString();
 
     const { rows } = await this.pool.query<ExecutionRow>({
-      text: `INSERT INTO monitor_executions (rid, monitor_rid, status, trigger_data, effect_results, started_at)
+      text: `INSERT INTO sentinel_executions (rid, monitor_rid, status, trigger_data, effect_results, started_at)
              VALUES ($1, $2, $3, $4, $5, NOW())
              RETURNING *`,
       values: [
@@ -72,7 +72,7 @@ export class PgExecutionLog {
     effectResults: EffectResult[],
   ): Promise<MonitorExecution> {
     const { rows } = await this.pool.query<ExecutionRow>({
-      text: `UPDATE monitor_executions
+      text: `UPDATE sentinel_executions
              SET status = $1, effect_results = $2, completed_at = NOW()
              WHERE rid = $3
              RETURNING *`,
@@ -87,7 +87,7 @@ export class PgExecutionLog {
 
   async failExecution(rid: string, error: string): Promise<MonitorExecution> {
     const { rows } = await this.pool.query<ExecutionRow>({
-      text: `UPDATE monitor_executions
+      text: `UPDATE sentinel_executions
              SET status = $1, error = $2, completed_at = NOW()
              WHERE rid = $3
              RETURNING *`,
@@ -102,7 +102,7 @@ export class PgExecutionLog {
 
   async getExecution(rid: string): Promise<MonitorExecution> {
     const { rows } = await this.pool.query<ExecutionRow>({
-      text: `SELECT * FROM monitor_executions WHERE rid = $1`,
+      text: `SELECT * FROM sentinel_executions WHERE rid = $1`,
       values: [rid],
     });
 
@@ -115,14 +115,14 @@ export class PgExecutionLog {
   async listExecutions(monitorRid?: string): Promise<MonitorExecution[]> {
     if (monitorRid) {
       const { rows } = await this.pool.query<ExecutionRow>({
-        text: `SELECT * FROM monitor_executions WHERE monitor_rid = $1 ORDER BY started_at ASC`,
+        text: `SELECT * FROM sentinel_executions WHERE monitor_rid = $1 ORDER BY started_at ASC`,
         values: [monitorRid],
       });
       return rows.map(rowToExecution);
     }
 
     const { rows } = await this.pool.query<ExecutionRow>({
-      text: `SELECT * FROM monitor_executions ORDER BY started_at ASC`,
+      text: `SELECT * FROM sentinel_executions ORDER BY started_at ASC`,
     });
     return rows.map(rowToExecution);
   }

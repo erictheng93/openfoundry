@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useState } from "react";
 import {
   Button,
   Callout,
@@ -10,6 +10,7 @@ import {
   Tag,
 } from "@blueprintjs/core";
 import PageHeader from "../components/PageHeader";
+import PaginationControls from "../components/PaginationControls";
 import { useApi } from "../hooks/useApi";
 import { apiErrorMessage } from "../lib/apiError";
 import { API_BASE_URL } from "../config";
@@ -18,19 +19,23 @@ import { API_BASE_URL } from "../config";
 /*  Types                                                              */
 /* ------------------------------------------------------------------ */
 
-type Severity = "INFO" | "WARNING" | "ERROR" | "CRITICAL";
+type Severity = "INFO" | "WARN" | "ERROR" | "CRITICAL";
 
 interface Notification {
   rid: string;
   message: string;
   severity: Severity;
-  monitorName: string;
-  timestamp: string;
+  monitorRid: string;
+  monitorName?: string;
+  createdAt: string;
   read: boolean;
 }
 
 interface NotificationListResponse {
   data: Notification[];
+  nextPageToken?: string;
+  totalCount: number;
+  unreadCount: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -39,7 +44,7 @@ interface NotificationListResponse {
 
 const SEVERITY_INTENT: Record<Severity, Intent> = {
   INFO: Intent.PRIMARY,
-  WARNING: Intent.WARNING,
+  WARN: Intent.WARNING,
   ERROR: Intent.DANGER,
   CRITICAL: Intent.DANGER,
 };
@@ -47,7 +52,7 @@ const SEVERITY_INTENT: Record<Severity, Intent> = {
 const SEVERITY_OPTIONS: Array<{ value: Severity | "ALL"; label: string }> = [
   { value: "ALL", label: "All Severities" },
   { value: "INFO", label: "Info" },
-  { value: "WARNING", label: "Warning" },
+  { value: "WARN", label: "Warning" },
   { value: "ERROR", label: "Error" },
   { value: "CRITICAL", label: "Critical" },
 ];
@@ -63,24 +68,33 @@ const READ_OPTIONS: Array<{ value: "ALL" | "READ" | "UNREAD"; label: string }> =
 /* ------------------------------------------------------------------ */
 
 export default function NotificationsPage() {
-  const { data, loading, error, refetch } =
-    useApi<NotificationListResponse>("/api/v2/notifications");
-
   const [severityFilter, setSeverityFilter] = useState<Severity | "ALL">("ALL");
   const [readFilter, setReadFilter] = useState<"ALL" | "READ" | "UNREAD">("ALL");
+  const [pageTokens, setPageTokens] = useState<string[]>([]);
   const [markingAll, setMarkingAll] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  const query = new URLSearchParams();
+  if (severityFilter !== "ALL") query.set("severity", severityFilter);
+  if (readFilter !== "ALL") query.set("read", String(readFilter === "READ"));
+  const pageToken = pageTokens.at(-1);
+  if (pageToken) query.set("pageToken", pageToken);
+  const params = query.toString();
+  const { data, loading, error, refetch } = useApi<NotificationListResponse>(
+    `/api/v2/notifications${params ? `?${params}` : ""}`,
+  );
   const notifications = data?.data ?? [];
+  const nextPageToken = data?.nextPageToken;
+  const totalCount = data?.totalCount ?? 0;
+  const unreadCount = data?.unreadCount ?? 0;
 
-  const filtered = useMemo(() => {
-    return notifications.filter((n) => {
-      if (severityFilter !== "ALL" && n.severity !== severityFilter) return false;
-      if (readFilter === "READ" && !n.read) return false;
-      if (readFilter === "UNREAD" && n.read) return false;
-      return true;
-    });
-  }, [notifications, severityFilter, readFilter]);
+  const refreshAfterMarkingRead = useCallback(() => {
+    if (readFilter !== "ALL" && pageTokens.length > 0) {
+      setPageTokens([]);
+    } else {
+      refetch();
+    }
+  }, [pageTokens.length, readFilter, refetch]);
 
   const handleMarkRead = useCallback(
     async (rid: string) => {
@@ -96,12 +110,12 @@ export default function NotificationsPage() {
           setActionError(await apiErrorMessage(res));
           return;
         }
-        refetch();
+        refreshAfterMarkingRead();
       } catch (err) {
         setActionError(err instanceof Error ? err.message : String(err));
       }
     },
-    [refetch],
+    [refreshAfterMarkingRead],
   );
 
   const handleMarkAllRead = useCallback(async () => {
@@ -116,15 +130,13 @@ export default function NotificationsPage() {
         setActionError(await apiErrorMessage(res));
         return;
       }
-      refetch();
+      refreshAfterMarkingRead();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setMarkingAll(false);
     }
-  }, [refetch]);
-
-  const unreadCount = notifications.filter((n) => !n.read).length;
+  }, [refreshAfterMarkingRead]);
 
   return (
     <>
@@ -136,7 +148,7 @@ export default function NotificationsPage() {
             intent={Intent.PRIMARY}
             text={`Mark All Read${unreadCount > 0 ? ` (${unreadCount})` : ""}`}
             loading={markingAll}
-            disabled={unreadCount === 0}
+            disabled={loading || !!error || unreadCount === 0}
             onClick={handleMarkAllRead}
           />
         }
@@ -146,8 +158,12 @@ export default function NotificationsPage() {
       <div style={{ display: "flex", gap: 12, marginBottom: 16, alignItems: "center" }}>
         <div className="bp5-html-select">
           <select
+            aria-label="Severity"
             value={severityFilter}
-            onChange={(e) => setSeverityFilter(e.target.value as Severity | "ALL")}
+            onChange={(e) => {
+              setSeverityFilter(e.target.value as Severity | "ALL");
+              setPageTokens([]);
+            }}
           >
             {SEVERITY_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -160,10 +176,12 @@ export default function NotificationsPage() {
 
         <div className="bp5-html-select">
           <select
+            aria-label="Read status"
             value={readFilter}
-            onChange={(e) =>
-              setReadFilter(e.target.value as "ALL" | "READ" | "UNREAD")
-            }
+            onChange={(e) => {
+              setReadFilter(e.target.value as "ALL" | "READ" | "UNREAD");
+              setPageTokens([]);
+            }}
           >
             {READ_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -174,9 +192,11 @@ export default function NotificationsPage() {
           <span className="bp5-icon bp5-icon-double-caret-vertical" />
         </div>
 
-        <span style={{ fontSize: "0.85rem", color: "#8a9ba8" }}>
-          {filtered.length} notification{filtered.length !== 1 ? "s" : ""}
-        </span>
+        {!loading && !error && (
+          <span style={{ fontSize: "0.85rem", color: "#8a9ba8" }}>
+            {totalCount} notification{totalCount !== 1 ? "s" : ""}
+          </span>
+        )}
       </div>
 
       {actionError && (
@@ -200,19 +220,19 @@ export default function NotificationsPage() {
         >
           {error.message}
         </Callout>
-      ) : filtered.length === 0 ? (
+      ) : notifications.length === 0 ? (
         <NonIdealState
           icon="notifications"
           title="No notifications"
           description={
-            notifications.length > 0
+            severityFilter !== "ALL" || readFilter !== "ALL"
               ? "No notifications match the current filters."
               : "You have no notifications yet."
           }
         />
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          {filtered.map((notif) => (
+          {notifications.map((notif) => (
             <Card
               key={notif.rid}
               elevation={Elevation.ONE}
@@ -224,7 +244,7 @@ export default function NotificationsPage() {
                     ? "#db3737"
                     : notif.severity === "ERROR"
                       ? "#db3737"
-                      : notif.severity === "WARNING"
+                      : notif.severity === "WARN"
                         ? "#d9822b"
                         : "#2b95d6"
                 }`,
@@ -247,7 +267,7 @@ export default function NotificationsPage() {
                     }}
                   >
                     <Tag intent={SEVERITY_INTENT[notif.severity]} large>
-                      {notif.severity}
+                      {notif.severity === "WARN" ? "WARNING" : notif.severity}
                     </Tag>
                     {!notif.read && (
                       <Tag minimal intent={Intent.PRIMARY}>
@@ -267,9 +287,9 @@ export default function NotificationsPage() {
                     }}
                   >
                     <span>
-                      Monitor: <strong>{notif.monitorName}</strong>
+                      Monitor: <strong>{notif.monitorName ?? notif.monitorRid}</strong>
                     </span>
-                    <span>{new Date(notif.timestamp).toLocaleString()}</span>
+                    <time dateTime={notif.createdAt}>{new Date(notif.createdAt).toLocaleString()}</time>
                   </div>
                 </div>
 
@@ -286,6 +306,16 @@ export default function NotificationsPage() {
             </Card>
           ))}
         </div>
+      )}
+      {!loading && !error && (pageToken || nextPageToken) && (
+        <PaginationControls
+          hasPrevious={!!pageToken}
+          hasNext={!!nextPageToken}
+          onPrevious={() => setPageTokens((tokens) => tokens.slice(0, -1))}
+          onNext={() => {
+            if (nextPageToken) setPageTokens((tokens) => [...tokens, nextPageToken]);
+          }}
+        />
       )}
     </>
   );

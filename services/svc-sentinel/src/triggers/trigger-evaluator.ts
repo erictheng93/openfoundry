@@ -31,6 +31,35 @@ interface ScheduleConfig {
   intervalMinutes?: number;
 }
 
+const CRON_FIELD_BOUNDS = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 6]] as const;
+
+function validCronField(field: string, min: number, max: number): boolean {
+  const inRange = (token: string) => /^\d+$/.test(token) && Number(token) >= min && Number(token) <= max;
+  return field.split(",").every((part) => {
+    if (part === "*") return true;
+    if (/^\*\/\d+$/.test(part)) return Number(part.slice(2)) > 0;
+    const range = /^(\d+)-(\d+)$/.exec(part);
+    if (range) return inRange(range[1]) && inRange(range[2]) && Number(range[1]) <= Number(range[2]);
+    return inRange(part);
+  });
+}
+
+export function scheduleValidationError(config: Record<string, unknown> | undefined): string | undefined {
+  const cron = config?.cron;
+  const intervalMinutes = config?.intervalMinutes;
+  if (intervalMinutes !== undefined &&
+      (typeof intervalMinutes !== "number" || !Number.isSafeInteger(intervalMinutes) || intervalMinutes <= 0)) {
+    return "Interval minutes must be a positive integer";
+  }
+  if (cron === undefined && intervalMinutes !== undefined) return;
+  if (typeof cron !== "string" || !cron.trim()) return "Enter a cron pattern or an interval in minutes";
+  const fields = cron.trim().split(/\s+/);
+  if (fields.length !== CRON_FIELD_BOUNDS.length) return "Invalid cron pattern: expected 5 fields";
+  if (!CRON_FIELD_BOUNDS.every(([min, max], index) => validCronField(fields[index], min, max))) {
+    return "Invalid cron pattern: use numbers, ranges, lists, *, or */step within each field's range";
+  }
+}
+
 function matchesCronField(field: string, value: number): boolean {
   if (field === "*") return true;
 

@@ -1,11 +1,21 @@
 import type { FastifyInstance } from "fastify";
+import { invalidArgument } from "@openfoundry/errors";
+import { scheduleValidationError } from "../../triggers/trigger-evaluator.js";
 import type { MonitorStore, TriggerDef, EffectDef } from "../../store/monitor-store.js";
+import type { PgMonitorStore } from "../../store/pg-monitor-store.js";
+import type { PgExecutionLog } from "../../store/pg-execution-log.js";
 import type { ExecutionLog } from "../../store/execution-log.js";
 import type { EffectExecutor } from "../../effects/effect-executor.js";
 
 // ---------------------------------------------------------------------------
 // Pagination helper
 // ---------------------------------------------------------------------------
+
+function validateSchedule(trigger?: TriggerDef): void {
+  if (trigger?.type !== "SCHEDULE") return;
+  const error = scheduleValidationError(trigger.config);
+  if (error) throw invalidArgument("trigger.config", error);
+}
 
 function paginate<T>(items: T[], query: { pageSize?: string; pageToken?: string }) {
   const pageSize = Math.min(Math.max(parseInt(query.pageSize ?? "100", 10) || 100, 1), 1000);
@@ -24,7 +34,7 @@ function paginate<T>(items: T[], query: { pageSize?: string; pageToken?: string 
 
 export async function monitorRoutes(
   app: FastifyInstance,
-  opts: { monitorStore: MonitorStore; executionLog: ExecutionLog; effectExecutor: EffectExecutor },
+  opts: { monitorStore: MonitorStore | PgMonitorStore; executionLog: ExecutionLog | PgExecutionLog; effectExecutor: EffectExecutor },
 ): Promise<void> {
   const { monitorStore, executionLog, effectExecutor } = opts;
 
@@ -32,7 +42,7 @@ export async function monitorRoutes(
   app.get<{
     Querystring: { pageSize?: string; pageToken?: string };
   }>("/monitors", async (request) => {
-    const all = monitorStore.listMonitors();
+    const all = await monitorStore.listMonitors();
     return paginate(all, request.query);
   });
 
@@ -47,7 +57,8 @@ export async function monitorRoutes(
       effects: EffectDef[];
     };
   }>("/monitors", async (request, reply) => {
-    const monitor = monitorStore.createMonitor(request.body);
+    validateSchedule(request.body.trigger);
+    const monitor = await monitorStore.createMonitor(request.body);
     reply.status(201);
     return monitor;
   });
@@ -72,6 +83,7 @@ export async function monitorRoutes(
       status?: "ACTIVE" | "PAUSED" | "ERROR";
     };
   }>("/monitors/:monitorRid", async (request) => {
+    validateSchedule(request.body.trigger);
     return monitorStore.updateMonitor(request.params.monitorRid, request.body);
   });
 
@@ -79,7 +91,7 @@ export async function monitorRoutes(
   app.delete<{
     Params: { monitorRid: string };
   }>("/monitors/:monitorRid", async (request, reply) => {
-    monitorStore.deleteMonitor(request.params.monitorRid);
+    await monitorStore.deleteMonitor(request.params.monitorRid);
     reply.status(204);
     return;
   });
@@ -89,13 +101,10 @@ export async function monitorRoutes(
     Params: { monitorRid: string };
     Body: { triggerData?: Record<string, unknown> };
   }>("/monitors/:monitorRid/trigger", async (request) => {
-    const monitor = monitorStore.triggerMonitor(request.params.monitorRid);
+    const { monitor, triggered } = await monitorStore.triggerMonitor(request.params.monitorRid);
+    if (!triggered) return { message: "Monitor is paused, trigger skipped", monitor };
 
-    if (monitor.status === "PAUSED") {
-      return { message: "Monitor is paused, trigger skipped", monitor };
-    }
-
-    const execution = executionLog.startExecution(
+    const execution = await executionLog.startExecution(
       monitor.rid,
       request.body?.triggerData,
     );
@@ -103,16 +112,15 @@ export async function monitorRoutes(
     try {
       const effectResults = await effectExecutor.executeAll(monitor.effects, {
         monitorRid: monitor.rid,
+        monitorName: monitor.name,
         triggerType: monitor.trigger.type,
         timestamp: new Date().toISOString(),
         data: request.body?.triggerData,
       });
-      executionLog.completeExecution(execution.rid, effectResults);
-      return executionLog.getExecution(execution.rid);
+      return await executionLog.completeExecution(execution.rid, effectResults);
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : String(err);
-      executionLog.failExecution(execution.rid, errorMsg);
-      return executionLog.getExecution(execution.rid);
+      return executionLog.failExecution(execution.rid, errorMsg);
     }
   });
 
@@ -122,8 +130,8 @@ export async function monitorRoutes(
     Querystring: { pageSize?: string; pageToken?: string };
   }>("/monitors/:monitorRid/executions", async (request) => {
     // Verify monitor exists
-    monitorStore.getMonitor(request.params.monitorRid);
-    const executions = executionLog.listExecutions(request.params.monitorRid);
+    await monitorStore.getMonitor(request.params.monitorRid);
+    const executions = await executionLog.listExecutions(request.params.monitorRid);
     return paginate(executions, request.query);
   });
 }
