@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Button,
+  Callout,
   Card,
   Dialog,
   Elevation,
@@ -16,6 +17,8 @@ import KPICardWidget from "../components/widgets/KPICardWidget";
 import DataTableWidget from "../components/widgets/DataTableWidget";
 import ChartWidget from "../components/widgets/ChartWidget";
 import { API_BASE_URL } from "../config";
+import { apiErrorMessage } from "../lib/apiError";
+import { listOntologies, type OntologySummary } from "../lib/ontologyRecords";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -60,6 +63,17 @@ const PALETTE: PaletteEntry[] = [
 
 const STORAGE_KEY = "openfoundry-workshop-editor";
 
+function isSavedDashboard(value: unknown): value is PlacedWidget[] {
+  return Array.isArray(value) && value.every((widget) => {
+    if (!widget || typeof widget !== "object") return false;
+    const { id, type, title, config } = widget;
+    return typeof id === "string" && typeof title === "string" &&
+      PALETTE.some((entry) => entry.type === type) &&
+      config && typeof config.ontologyRid === "string" && typeof config.objectType === "string" &&
+      (config.columns === undefined || (Array.isArray(config.columns) && config.columns.every((column: unknown) => typeof column === "string")));
+  });
+}
+
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
 /* ------------------------------------------------------------------ */
@@ -85,12 +99,6 @@ function defaultConfig(type: WidgetType): WidgetConfig {
 /*  Ontology fetching (for config panel dropdowns)                     */
 /* ------------------------------------------------------------------ */
 
-interface OntologyInfo {
-  rid: string;
-  apiName: string;
-  displayName: string;
-}
-
 interface ObjectTypeInfo {
   apiName: string;
   displayName?: string;
@@ -98,45 +106,50 @@ interface ObjectTypeInfo {
 }
 
 function useOntologies() {
-  const [ontologies, setOntologies] = useState<OntologyInfo[]>([]);
+  const [ontologies, setOntologies] = useState<OntologySummary[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    const controller = new AbortController();
     setLoading(true);
-    fetch(`${API_BASE_URL}/api/v2/ontologies`, {
-      headers: { "Content-Type": "application/json" },
-    })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`))))
-      .then((d) => {
-        const items = (d.data ?? []).map((o: Record<string, unknown>) => ({
-          rid: o.rid as string,
-          apiName: o.apiName as string,
-          displayName: (o.displayName ?? o.apiName) as string,
-        }));
-        setOntologies(items);
+    listOntologies(controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted) setOntologies(items);
       })
-      .catch(() => setOntologies([]))
-      .finally(() => setLoading(false));
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
   }, []);
 
-  return { ontologies, loading };
+  return { ontologies, loading, error };
 }
 
 function useObjectTypes(ontologyRid: string) {
   const [types, setTypes] = useState<ObjectTypeInfo[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    setTypes([]);
+    setError(null);
     if (!ontologyRid) {
-      setTypes([]);
+      setLoading(false);
       return;
     }
+    const controller = new AbortController();
     setLoading(true);
-    fetch(`${API_BASE_URL}/api/v2/ontologies/${ontologyRid}/objectTypes`, {
-      headers: { "Content-Type": "application/json" },
-    })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`))))
+    fetch(`${API_BASE_URL}/api/v2/ontologies/${encodeURIComponent(ontologyRid)}/objectTypes`, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await apiErrorMessage(response));
+        return response.json();
+      })
       .then((d) => {
+        if (controller.signal.aborted) return;
         const items = (d.data ?? []).map((t: Record<string, unknown>) => ({
           apiName: t.apiName as string,
           displayName: (t.displayName ?? t.apiName) as string,
@@ -146,11 +159,16 @@ function useObjectTypes(ontologyRid: string) {
         }));
         setTypes(items);
       })
-      .catch(() => setTypes([]))
-      .finally(() => setLoading(false));
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
   }, [ontologyRid]);
 
-  return { types, loading };
+  return { types, loading, error };
 }
 
 /* ------------------------------------------------------------------ */
@@ -167,12 +185,14 @@ interface ConfigPanelProps {
 
 function ConfigPanel({ widget, isOpen, onClose, onSave, onDelete }: ConfigPanelProps) {
   const [draft, setDraft] = useState<PlacedWidget>(widget);
-  const { ontologies, loading: ontLoading } = useOntologies();
-  const { types, loading: typesLoading } = useObjectTypes(draft.config.ontologyRid);
+  const [columnDraft, setColumnDraft] = useState((widget.config.columns ?? []).join(", "));
+  const { ontologies, loading: ontLoading, error: ontologyError } = useOntologies();
+  const { types, loading: typesLoading, error: typeError } = useObjectTypes(draft.config.ontologyRid);
 
   // Reset draft when widget changes
   useEffect(() => {
     setDraft(widget);
+    setColumnDraft((widget.config.columns ?? []).join(", "));
   }, [widget]);
 
   const selectedType = types.find((t) => t.apiName === draft.config.objectType);
@@ -203,10 +223,13 @@ function ConfigPanel({ widget, isOpen, onClose, onSave, onDelete }: ConfigPanelP
 
         {/* Ontology */}
         <FormGroup label="Ontology">
-          {ontLoading ? (
+          {ontologyError ? (
+            <Callout intent="danger" title="Could not load ontologies">{ontologyError}</Callout>
+          ) : ontLoading ? (
             <Spinner size={16} />
           ) : (
             <HTMLSelect
+              aria-label="Ontology"
               fill
               value={draft.config.ontologyRid}
               onChange={(e) => updateConfig({ ontologyRid: e.target.value, objectType: "" })}
@@ -214,7 +237,7 @@ function ConfigPanel({ widget, isOpen, onClose, onSave, onDelete }: ConfigPanelP
               <option value="">Select ontology...</option>
               {ontologies.map((o) => (
                 <option key={o.rid} value={o.rid}>
-                  {o.displayName}
+                  {o.displayName ?? o.apiName ?? o.rid}
                 </option>
               ))}
             </HTMLSelect>
@@ -223,10 +246,13 @@ function ConfigPanel({ widget, isOpen, onClose, onSave, onDelete }: ConfigPanelP
 
         {/* Object Type */}
         <FormGroup label="Object Type">
-          {typesLoading ? (
+          {typeError ? (
+            <Callout intent="danger" title="Could not load object types">{typeError}</Callout>
+          ) : typesLoading ? (
             <Spinner size={16} />
           ) : (
             <HTMLSelect
+              aria-label="Object type"
               fill
               value={draft.config.objectType}
               onChange={(e) => updateConfig({ objectType: e.target.value })}
@@ -304,15 +330,8 @@ function ConfigPanel({ widget, isOpen, onClose, onSave, onDelete }: ConfigPanelP
           <>
             <FormGroup label="Columns (comma-separated, leave blank for auto)">
               <InputGroup
-                value={(draft.config.columns ?? []).join(", ")}
-                onChange={(e) =>
-                  updateConfig({
-                    columns: e.target.value
-                      .split(",")
-                      .map((s) => s.trim())
-                      .filter(Boolean),
-                  })
-                }
+                value={columnDraft}
+                onChange={(e) => setColumnDraft(e.target.value)}
                 placeholder="e.g. name, status, email"
               />
             </FormGroup>
@@ -408,7 +427,9 @@ function ConfigPanel({ widget, isOpen, onClose, onSave, onDelete }: ConfigPanelP
           </Button>
           <div style={{ display: "flex", gap: 8 }}>
             <Button onClick={onClose}>Cancel</Button>
-            <Button intent="primary" onClick={() => onSave(draft)}>
+            <Button intent="primary" onClick={() => onSave(draft.type === "table"
+              ? { ...draft, config: { ...draft.config, columns: columnDraft.split(",").map((column) => column.trim()).filter(Boolean) } }
+              : draft)}>
               Apply
             </Button>
           </div>
@@ -480,6 +501,7 @@ export default function WorkshopEditor() {
   const [widgets, setWidgets] = useState<PlacedWidget[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState(false);
+  const [storageStatus, setStorageStatus] = useState<{ message: string; failure?: boolean }>();
 
   const selectedWidget = widgets.find((w) => w.id === selectedId) ?? null;
 
@@ -512,20 +534,26 @@ export default function WorkshopEditor() {
   const saveDashboard = useCallback(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(widgets));
+      setStorageStatus({ message: "Dashboard saved in this browser." });
     } catch {
-      // silently fail
+      setStorageStatus({ message: "Could not save the dashboard in this browser.", failure: true });
     }
   }, [widgets]);
 
   const loadDashboard = useCallback(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as PlacedWidget[];
-        setWidgets(parsed);
+      if (raw === null) {
+        setStorageStatus({ message: "No saved dashboard in this browser." });
+        return;
       }
+      const parsed: unknown = JSON.parse(raw);
+      if (!isSavedDashboard(parsed)) throw new Error("Invalid saved dashboard");
+      setWidgets(parsed);
+      setSelectedId(null);
+      setStorageStatus({ message: "Saved dashboard loaded." });
     } catch {
-      // silently fail
+      setStorageStatus({ message: "Could not load the saved dashboard.", failure: true });
     }
   }, []);
 
@@ -565,6 +593,12 @@ export default function WorkshopEditor() {
           </div>
         }
       />
+
+      {storageStatus && (
+        <Callout intent={storageStatus.failure ? "danger" : "none"} style={{ marginTop: 12 }} role="status">
+          {storageStatus.message}
+        </Callout>
+      )}
 
       <div style={{ display: "flex", gap: 16, marginTop: 16 }}>
         {/* ── Left Sidebar: Widget Palette ─────────────────────── */}

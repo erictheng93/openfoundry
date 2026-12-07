@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { API_BASE_URL } from "../config";
+import { apiErrorMessage } from "../lib/apiError";
 
 interface ObjectSetFilter {
   type: string;
@@ -50,20 +51,24 @@ export function useObjectSetQuery<T = Record<string, unknown>>(
         ? { type: "filter", objectSet: { type: "base", objectType }, where: filter }
         : { type: "base", objectType };
 
-      const res = await fetch(
-        `${API_BASE_URL}/api/v2/ontologies/${ontologyRid}/objectSets/loadObjects`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ objectSet, pageSize }),
-        },
-      );
-
-      if (!res.ok) throw new Error(`API error: ${res.status}`);
-      const result = await res.json();
-      const items = (result.data ?? []).map((o: { properties: T }) => o.properties);
+      const items: T[] = [];
+      let pageToken: string | undefined;
+      do {
+        const res = await fetch(
+          `${API_BASE_URL}/api/v2/ontologies/${encodeURIComponent(ontologyRid)}/objectSets/loadObjects`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ objectSet, pageSize, pageToken }),
+          },
+        );
+        if (!res.ok) throw new Error(await apiErrorMessage(res));
+        const result: { data: Array<{ properties: T }>; nextPageToken?: string } = await res.json();
+        items.push(...result.data.map((object) => object.properties));
+        pageToken = result.nextPageToken;
+      } while (pageToken);
       setData(items);
-      setTotal(result.totalCount ?? items.length);
+      setTotal(items.length);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Query failed");
     } finally {
@@ -120,14 +125,17 @@ export function useAggregation(options: AggregationOptions): AggregationResult {
         },
       );
 
-      if (!res.ok) throw new Error(`API error: ${res.status}`);
+      if (!res.ok) throw new Error(await apiErrorMessage(res));
       const result = await res.json();
-      const items = (result.data ?? []).map((d: Record<string, unknown>) => {
-        const metrics = d.metrics as Record<string, unknown> | undefined;
-        return {
-          group: d.group as string | undefined,
-          value: (d.value ?? metrics?.count ?? 0) as number,
-        };
+      const items = (result.data ?? []).flatMap((row: Record<string, unknown>) => {
+        const metric = aggregation[0]?.type;
+        const metrics = row.metrics as Record<string, unknown> | undefined;
+        const value = row.value ?? (metric ? metrics?.[metric] : undefined);
+        if (typeof value !== "number") return [];
+        const group = groupBy
+          ? (row.group as Record<string, unknown> | undefined)?.[groupBy]
+          : undefined;
+        return [{ group: groupBy ? String(group ?? "(empty)") : undefined, value }];
       });
       setData(items);
     } catch (err) {

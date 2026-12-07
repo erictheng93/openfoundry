@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { Card, Elevation, Spinner } from "@blueprintjs/core";
 import { useAggregation } from "../../hooks/useObjectSetQuery";
 
@@ -26,10 +27,11 @@ export default function KPICardWidget({
   title,
   color = "#2965CC",
 }: KPICardWidgetProps) {
-  const aggregation =
+  const aggregation = useMemo(() =>
     aggregationType === "count"
       ? [{ type: "count" }]
-      : [{ type: aggregationType, property: property ?? "" }];
+      : [{ type: aggregationType, property: property ?? "" }],
+  [aggregationType, property]);
 
   const { data, loading, error } = useAggregation({
     ontologyRid,

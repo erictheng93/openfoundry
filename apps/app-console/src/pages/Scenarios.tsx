@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Button,
   Callout,
@@ -13,8 +13,14 @@ import {
   Spinner,
   Tag,
 } from "@blueprintjs/core";
+import type { IconName } from "@blueprintjs/icons";
 import PageHeader from "../components/PageHeader";
-import { API_BASE_URL } from "../config";
+import {
+  listOntologies,
+  loadOntologyObjects,
+  type ObjectProperties,
+  type OntologyObject,
+} from "../lib/ontologyRecords";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -24,7 +30,7 @@ interface Customer {
   customerId: string;
   name: string;
   status: string;
-  monthlyRate: number;
+  monthlyRate?: number;
   address?: string;
 }
 
@@ -32,8 +38,8 @@ interface Technician {
   technicianId: string;
   name: string;
   status: string;
-  rating: number;
-  activeJobCount: number;
+  rating?: number;
+  activeJobCount?: number;
   phone?: string;
   specialization?: string;
 }
@@ -49,8 +55,8 @@ interface ServiceJob {
   pestType: string;
   priority: string;
   status: string;
-  amountCharged: number;
-  customerRating: number;
+  amountCharged?: number;
+  customerRating?: number;
   followUpRequired: string;
   notes?: string;
   serviceType?: string;
@@ -60,8 +66,8 @@ interface ServiceJob {
 interface TreatmentProduct {
   productId: string;
   name: string;
-  stockQty: number;
-  minStockLevel: number;
+  stockQty?: number;
+  minStockLevel?: number;
   unit?: string;
   category?: string;
 }
@@ -71,6 +77,11 @@ interface ProductionData {
   technicians: Technician[];
   jobs: ServiceJob[];
   products: TreatmentProduct[];
+}
+
+interface ProductionBaseline {
+  data: ProductionData;
+  ontologyName: string;
 }
 
 type ChangeKind = "added" | "modified" | "deleted";
@@ -90,6 +101,7 @@ interface Scenario {
   name: string;
   description: string;
   createdAt: string;
+  baseline: ProductionData;
   data: ProductionData;
   changes: ChangeEntry[];
 }
@@ -125,16 +137,17 @@ function computeKPIs(data: ProductionData): KPIs {
   const activeCustomers = data.customers.filter(
     (c) => c.status.toLowerCase() === "active",
   ).length;
-  const totalRevenue = data.jobs.reduce((s, j) => s + j.amountCharged, 0);
+  const pricedJobs = data.jobs.filter((j) => j.amountCharged !== undefined);
+  const totalRevenue = pricedJobs.reduce((s, j) => s + (j.amountCharged ?? 0), 0);
   const scheduledJobs = data.jobs.filter(
     (j) => j.status.toLowerCase() === "scheduled",
   ).length;
   const completedJobs = data.jobs.filter(
     (j) => j.status.toLowerCase() === "completed",
   ).length;
-  const totalStock = data.products.reduce((s, p) => s + p.stockQty, 0);
+  const totalStock = data.products.reduce((s, p) => s + (p.stockQty ?? 0), 0);
   const avgJobValue =
-    data.jobs.length > 0 ? totalRevenue / data.jobs.length : 0;
+    pricedJobs.length > 0 ? totalRevenue / pricedJobs.length : 0;
   return {
     totalRevenue,
     activeCustomers,
@@ -164,100 +177,81 @@ function kpiDelta(
 /*  API / Data loading                                                 */
 /* ------------------------------------------------------------------ */
 
-async function loadObjects(
+function textProperty(properties: ObjectProperties, key: string, fallback = "") {
+  const value = properties[key];
+  return typeof value === "string" && value.trim() ? value.trim() : fallback;
+}
+
+function numberProperty(properties: ObjectProperties, key: string) {
+  const value = properties[key];
+  const number = typeof value === "string" && value.trim() ? Number(value) : value;
+  return typeof number === "number" && Number.isFinite(number) ? number : undefined;
+}
+
+async function loadObjects<T>(
   ontologyRid: string,
   objectType: string,
-): Promise<any[]> {
-  const res = await fetch(
-    `${API_BASE_URL}/api/v2/ontologies/${ontologyRid}/objectSets/loadObjects`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        objectSet: { type: "base", objectType },
-        select: [],
-      }),
-    },
-  );
-  if (!res.ok) return [];
-  const data = await res.json();
-  return (data?.data ?? []).map((o: any) => o.properties ?? o);
-}
-
-async function fetchProductionData(): Promise<ProductionData> {
+  signal: AbortSignal,
+  project: (object: OntologyObject) => T,
+): Promise<T[]> {
   try {
-    const ontRes = await fetch(`${API_BASE_URL}/api/v2/ontologies`, {
-      headers: { "Content-Type": "application/json" },
-    });
-    if (ontRes.ok) {
-      const ontologies = await ontRes.json();
-      const pestOntology = ontologies?.data?.find(
-        (o: any) =>
-          o.displayName?.toLowerCase().includes("pest") ||
-          o.apiName?.toLowerCase().includes("pest"),
-      );
-      if (pestOntology) {
-        const rid = pestOntology.rid;
-        const [customers, technicians, jobs, products] = await Promise.all([
-          loadObjects(rid, "Customer"),
-          loadObjects(rid, "Technician"),
-          loadObjects(rid, "ServiceJob"),
-          loadObjects(rid, "TreatmentProduct"),
-        ]);
-        return {
-          customers: customers as Customer[],
-          technicians: technicians as Technician[],
-          jobs: jobs as ServiceJob[],
-          products: products as TreatmentProduct[],
-        };
-      }
-    }
-  } catch {
-    // Fall through to mock data
+    return (await loadOntologyObjects(ontologyRid, objectType, signal)).map(project);
+  } catch (error) {
+    throw new Error(`${objectType}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
-  return getMockData();
 }
 
-function getMockData(): ProductionData {
-  const today = new Date().toISOString().slice(0, 10);
-  return {
-    customers: [
-      { customerId: "C001", name: "PT Maju Sejahtera", status: "active", monthlyRate: 2500000, address: "Jl. Sudirman No. 45, Jakarta" },
-      { customerId: "C002", name: "CV Berkah Jaya", status: "active", monthlyRate: 1800000, address: "Jl. Thamrin No. 12, Jakarta" },
-      { customerId: "C003", name: "Toko Makmur", status: "active", monthlyRate: 950000, address: "Jl. Gatot Subroto No. 8, Jakarta" },
-      { customerId: "C004", name: "Restaurant Padang Sederhana", status: "active", monthlyRate: 1200000, address: "Jl. Rasuna Said No. 23, Jakarta" },
-      { customerId: "C005", name: "Hotel Grand Palace", status: "active", monthlyRate: 4500000, address: "Jl. Kuningan No. 7, Jakarta" },
-      { customerId: "C006", name: "Gudang Sentral Logistik", status: "inactive", monthlyRate: 0, address: "Jl. Cilandak KKO, Jakarta" },
-      { customerId: "C007", name: "RS Medika Utama", status: "active", monthlyRate: 3200000, address: "Jl. HR Rasuna Said, Jakarta" },
-      { customerId: "C008", name: "Sekolah Nusantara", status: "active", monthlyRate: 1500000, address: "Jl. Pramuka No. 33, Jakarta" },
-    ],
-    technicians: [
-      { technicianId: "T001", name: "Budi Santoso", status: "on-job", rating: 4.8, activeJobCount: 2, specialization: "Termites" },
-      { technicianId: "T002", name: "Agus Prayitno", status: "available", rating: 4.5, activeJobCount: 0, specialization: "General" },
-      { technicianId: "T003", name: "Deni Kurniawan", status: "on-job", rating: 4.9, activeJobCount: 1, specialization: "Rodents" },
-      { technicianId: "T004", name: "Eko Wahyudi", status: "available", rating: 4.2, activeJobCount: 0, specialization: "Mosquitoes" },
-      { technicianId: "T005", name: "Fajar Nugroho", status: "off-duty", rating: 4.6, activeJobCount: 0, specialization: "Cockroaches" },
-      { technicianId: "T006", name: "Gilang Ramadhan", status: "on-job", rating: 4.7, activeJobCount: 1, specialization: "Termites" },
-    ],
-    jobs: [
-      { jobId: "J001", customerId: "C001", customerName: "PT Maju Sejahtera", technicianId: "T001", technicianName: "Budi Santoso", scheduledDate: today, scheduledTime: "08:00", pestType: "Termites", priority: "high", status: "in-progress", amountCharged: 3500000, customerRating: 5, followUpRequired: "no" },
-      { jobId: "J002", customerId: "C004", customerName: "Restaurant Padang Sederhana", technicianId: "T003", technicianName: "Deni Kurniawan", scheduledDate: today, scheduledTime: "09:30", pestType: "Cockroaches", priority: "urgent", status: "scheduled", amountCharged: 1200000, customerRating: 0, followUpRequired: "no" },
-      { jobId: "J003", customerId: "C005", customerName: "Hotel Grand Palace", technicianId: "T001", technicianName: "Budi Santoso", scheduledDate: today, scheduledTime: "13:00", pestType: "Bedbugs", priority: "high", status: "scheduled", amountCharged: 4800000, customerRating: 0, followUpRequired: "no" },
-      { jobId: "J004", customerId: "C007", customerName: "RS Medika Utama", technicianId: "T006", technicianName: "Gilang Ramadhan", scheduledDate: today, scheduledTime: "10:00", pestType: "Rodents", priority: "medium", status: "in-progress", amountCharged: 2800000, customerRating: 0, followUpRequired: "no" },
-      { jobId: "J005", customerId: "C002", customerName: "CV Berkah Jaya", technicianId: "T002", technicianName: "Agus Prayitno", scheduledDate: "2026-03-18", scheduledTime: "14:30", pestType: "Ants", priority: "low", status: "completed", amountCharged: 850000, customerRating: 4, followUpRequired: "no" },
-      { jobId: "J006", customerId: "C003", customerName: "Toko Makmur", technicianId: "T004", technicianName: "Eko Wahyudi", scheduledDate: "2026-03-15", scheduledTime: "15:00", pestType: "Mosquitoes", priority: "medium", status: "completed", amountCharged: 1100000, customerRating: 5, followUpRequired: "no" },
-      { jobId: "J007", customerId: "C008", customerName: "Sekolah Nusantara", technicianId: "T005", technicianName: "Fajar Nugroho", scheduledDate: "2026-03-12", scheduledTime: "08:00", pestType: "Termites", priority: "high", status: "completed", amountCharged: 5200000, customerRating: 5, followUpRequired: "yes" },
-      { jobId: "J008", customerId: "C001", customerName: "PT Maju Sejahtera", technicianId: "T003", technicianName: "Deni Kurniawan", scheduledDate: "2026-03-10", scheduledTime: "09:00", pestType: "Rodents", priority: "high", status: "completed", amountCharged: 3800000, customerRating: 5, followUpRequired: "no" },
-    ],
-    products: [
-      { productId: "P001", name: "Termidor SC", stockQty: 12, minStockLevel: 10, unit: "liters", category: "Termiticide" },
-      { productId: "P002", name: "Demand CS", stockQty: 5, minStockLevel: 8, unit: "liters", category: "Insecticide" },
-      { productId: "P003", name: "Contrac Blox", stockQty: 18, minStockLevel: 15, unit: "kg", category: "Rodenticide" },
-      { productId: "P004", name: "Advion Gel", stockQty: 3, minStockLevel: 10, unit: "tubes", category: "Gel Bait" },
-      { productId: "P005", name: "Temprid FX", stockQty: 8, minStockLevel: 6, unit: "liters", category: "Insecticide" },
-      { productId: "P006", name: "Suspend Polyzone", stockQty: 2, minStockLevel: 5, unit: "liters", category: "Insecticide" },
-    ],
-  };
+async function fetchProductionData(signal: AbortSignal): Promise<ProductionBaseline | null> {
+  const ontologies = await listOntologies(signal);
+  const ontology = ontologies.find(({ apiName }) => apiName === "pest-control") ??
+    ontologies.find(({ apiName, displayName }) =>
+      apiName?.toLowerCase().includes("pest") || displayName?.toLowerCase().includes("pest"),
+    );
+  if (!ontology) return null;
+  const { rid, apiName, displayName } = ontology;
+  const [customers, technicians, jobs, products] = await Promise.all([
+    loadObjects<Customer>(rid, "Customer", signal, ({ primaryKey, properties }) => ({
+      ...properties,
+      customerId: textProperty(properties, "customerId", primaryKey),
+      name: textProperty(properties, "name", primaryKey),
+      status: textProperty(properties, "status", "unknown").toLowerCase(),
+      monthlyRate: numberProperty(properties, "monthlyRate"),
+      address: textProperty(properties, "address") || undefined,
+    })),
+    loadObjects<Technician>(rid, "Technician", signal, ({ primaryKey, properties }) => ({
+      ...properties,
+      technicianId: textProperty(properties, "technicianId", primaryKey),
+      name: textProperty(properties, "name", primaryKey),
+      status: textProperty(properties, "status", "unknown").toLowerCase(),
+      rating: numberProperty(properties, "rating"),
+      activeJobCount: numberProperty(properties, "activeJobCount"),
+      specialization: textProperty(properties, "specialization") || undefined,
+    })),
+    loadObjects<ServiceJob>(rid, "ServiceJob", signal, ({ primaryKey, properties }) => ({
+      ...properties,
+      jobId: textProperty(properties, "jobId", primaryKey),
+      customerId: textProperty(properties, "customerId"),
+      customerName: textProperty(properties, "customerName") || undefined,
+      technicianId: textProperty(properties, "technicianId"),
+      technicianName: textProperty(properties, "technicianName") || undefined,
+      scheduledDate: textProperty(properties, "scheduledDate"),
+      pestType: textProperty(properties, "pestType"),
+      priority: textProperty(properties, "priority"),
+      status: textProperty(properties, "status", "unknown").toLowerCase(),
+      amountCharged: numberProperty(properties, "amountCharged"),
+      followUpRequired: textProperty(properties, "followUpRequired"),
+    })),
+    loadObjects<TreatmentProduct>(rid, "TreatmentProduct", signal, ({ primaryKey, properties }) => ({
+      ...properties,
+      productId: textProperty(properties, "productId", primaryKey),
+      name: textProperty(properties, "name", primaryKey),
+      stockQty: numberProperty(properties, "stockQty"),
+      minStockLevel: numberProperty(properties, "minStockLevel"),
+      unit: textProperty(properties, "unit") || undefined,
+      category: textProperty(properties, "category") || undefined,
+    })),
+  ]);
+  return { data: { customers, technicians, jobs, products }, ontologyName: displayName || apiName || rid };
 }
 
 /* ------------------------------------------------------------------ */
@@ -311,6 +305,7 @@ function applyPriceIncrease(base: ProductionData): { data: ProductionData; chang
   const changes: ChangeEntry[] = [];
   data.jobs.forEach((j) => {
     const oldAmount = j.amountCharged;
+    if (oldAmount === undefined) return;
     j.amountCharged = Math.round(oldAmount * 1.15);
     changes.push({
       objectType: "ServiceJob",
@@ -323,8 +318,8 @@ function applyPriceIncrease(base: ProductionData): { data: ProductionData; chang
     });
   });
   data.customers.forEach((c) => {
-    if (c.monthlyRate > 0) {
-      const oldRate = c.monthlyRate;
+    const oldRate = c.monthlyRate;
+    if (oldRate !== undefined && oldRate > 0) {
       c.monthlyRate = Math.round(oldRate * 1.15);
       changes.push({
         objectType: "Customer",
@@ -345,22 +340,31 @@ function applyPeakSeasonPrep(base: ProductionData): { data: ProductionData; chan
   const changes: ChangeEntry[] = [];
   const today = new Date().toISOString().slice(0, 10);
 
-  // 5 new scheduled jobs for peak season
-  const peakJobs: ServiceJob[] = [
-    { jobId: "J-PK-01", customerId: "C001", customerName: "PT Maju Sejahtera", technicianId: "T002", technicianName: "Agus Prayitno", scheduledDate: today, scheduledTime: "07:00", pestType: "Termites", priority: "urgent", status: "scheduled", amountCharged: 4200000, customerRating: 0, followUpRequired: "yes" },
-    { jobId: "J-PK-02", customerId: "C005", customerName: "Hotel Grand Palace", technicianId: "T004", technicianName: "Eko Wahyudi", scheduledDate: today, scheduledTime: "08:30", pestType: "Mosquitoes", priority: "high", status: "scheduled", amountCharged: 3800000, customerRating: 0, followUpRequired: "yes" },
-    { jobId: "J-PK-03", customerId: "C007", customerName: "RS Medika Utama", technicianId: "T005", technicianName: "Fajar Nugroho", scheduledDate: today, scheduledTime: "10:00", pestType: "Cockroaches", priority: "high", status: "scheduled", amountCharged: 2900000, customerRating: 0, followUpRequired: "no" },
-    { jobId: "J-PK-04", customerId: "C004", customerName: "Restaurant Padang Sederhana", technicianId: "T002", technicianName: "Agus Prayitno", scheduledDate: today, scheduledTime: "13:00", pestType: "Flies", priority: "medium", status: "scheduled", amountCharged: 1500000, customerRating: 0, followUpRequired: "no" },
-    { jobId: "J-PK-05", customerId: "C008", customerName: "Sekolah Nusantara", technicianId: "T004", technicianName: "Eko Wahyudi", scheduledDate: today, scheduledTime: "15:00", pestType: "Ants", priority: "medium", status: "scheduled", amountCharged: 1200000, customerRating: 0, followUpRequired: "no" },
+  const customers = data.customers.filter(({ status }) => status === "active");
+  const technicians = data.technicians.filter(({ status }) => status === "available" || status === "on-job");
+  const proposals = [
+    { scheduledTime: "07:00", pestType: "Termites", priority: "urgent", amountCharged: 4200000, followUpRequired: "yes" },
+    { scheduledTime: "08:30", pestType: "Mosquitoes", priority: "high", amountCharged: 3800000, followUpRequired: "yes" },
+    { scheduledTime: "10:00", pestType: "Cockroaches", priority: "high", amountCharged: 2900000, followUpRequired: "no" },
+    { scheduledTime: "13:00", pestType: "Flies", priority: "medium", amountCharged: 1500000, followUpRequired: "no" },
+    { scheduledTime: "15:00", pestType: "Ants", priority: "medium", amountCharged: 1200000, followUpRequired: "no" },
   ];
-  peakJobs.forEach((j) => {
-    data.jobs.push(j);
-    changes.push({ objectType: "ServiceJob", objectId: j.jobId, objectName: `${j.customerName} - ${j.pestType}`, kind: "added" });
-  });
+  for (const [index, proposal] of proposals.entries()) {
+    const customer = customers[index];
+    if (!customer || technicians.length === 0) break;
+    const technician = technicians[index % technicians.length];
+    const jobId = `J-PK-${generateId()}`;
+    data.jobs.push({
+      ...proposal, jobId, customerId: customer.customerId, customerName: customer.name,
+      technicianId: technician.technicianId, technicianName: technician.name,
+      scheduledDate: today, status: "scheduled", customerRating: 0,
+    });
+    changes.push({ objectType: "ServiceJob", objectId: jobId, objectName: `${customer.name} - ${proposal.pestType}`, kind: "added" });
+  }
 
   // Reorder products -- increase stock for key items
   data.products.forEach((p) => {
-    if (p.stockQty < p.minStockLevel * 2) {
+    if (p.stockQty !== undefined && p.minStockLevel !== undefined && p.stockQty < p.minStockLevel * 2) {
       const oldQty = p.stockQty;
       p.stockQty = p.minStockLevel * 3;
       changes.push({
@@ -386,7 +390,7 @@ interface TemplateInfo {
   id: string;
   name: string;
   description: string;
-  icon: string;
+  icon: IconName;
   color: string;
   tags: string[];
 }
@@ -411,10 +415,10 @@ const TEMPLATES: TemplateInfo[] = [
   {
     id: "peak-season",
     name: "Peak Season Prep",
-    description: "Add 5 new high-priority scheduled jobs and restock treatment products to 3x minimum levels for rainy season surge.",
+    description: "Plan up to five jobs for active customers with available or on-job technicians and restock treatment products to 3× their minimum levels.",
     icon: "calendar",
     color: "#BF7326",
-    tags: ["Operations", "+5 Jobs", "Restock"],
+    tags: ["Operations", "Up to 5 Jobs", "Restock"],
   },
   {
     id: "custom",
@@ -565,7 +569,9 @@ const S = {
 
 export default function Scenarios() {
   const [loading, setLoading] = useState(true);
-  const [production, setProduction] = useState<ProductionData | null>(null);
+  const [baseline, setBaseline] = useState<ProductionBaseline | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [refresh, setRefresh] = useState(0);
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [activeScenarioId, setActiveScenarioId] = useState<string | null>(null);
   const [compareMode, setCompareMode] = useState(false);
@@ -575,29 +581,33 @@ export default function Scenarios() {
   const [editObjectType, setEditObjectType] = useState<string>("Customer");
   const [editingCell, setEditingCell] = useState<{ row: number; col: string } | null>(null);
   const [editingValue, setEditingValue] = useState("");
-
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await fetchProductionData();
-      setProduction(data);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [editError, setEditError] = useState<string | null>(null);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoading(true);
+    setLoadError(null);
+    void fetchProductionData(signal)
+      .then((result) => { if (!signal.aborted) setBaseline(result); })
+      .catch((error: unknown) => {
+        if (!signal.aborted) setLoadError(error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => { if (!signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [refresh]);
 
+  const production = baseline?.data ?? null;
   const activeScenario = scenarios.find((s) => s.id === activeScenarioId) ?? null;
-  const prodKPIs = production ? computeKPIs(production) : null;
+  const comparisonBaseline = activeScenario?.baseline ?? production;
+  const prodKPIs = comparisonBaseline ? computeKPIs(comparisonBaseline) : null;
   const scenarioKPIs = activeScenario ? computeKPIs(activeScenario.data) : null;
+  const canCreateScenario = !!production && !loading && !loadError;
 
   /* ------ Scenario CRUD ------ */
 
   function createScenario(name: string, templateId?: string) {
-    if (!production) return;
+    if (!production || !canCreateScenario) return;
     const id = generateId();
     let data = deepClone(production);
     let changes: ChangeEntry[] = [];
@@ -623,6 +633,7 @@ export default function Scenarios() {
         ? TEMPLATES.find((t) => t.id === templateId)?.description ?? ""
         : "Custom scenario",
       createdAt: new Date().toISOString(),
+      baseline: production,
       data,
       changes,
     };
@@ -649,31 +660,38 @@ export default function Scenarios() {
 
   function startEdit(row: number, col: string, currentValue: string) {
     setEditingCell({ row, col });
-    setEditingValue(currentValue);
+    setEditingValue(currentValue === "—" ? "" : currentValue);
+    setEditError(null);
   }
 
   function commitEdit() {
-    if (!editingCell || !activeScenario || !production) return;
+    if (!editingCell || !activeScenario) return;
 
+    const production = activeScenario.baseline;
     const newData = deepClone(activeScenario.data);
     const newChanges = [...activeScenario.changes];
     const { row, col } = editingCell;
+    const numericValue = Number(editingValue);
+    if (col !== "name" && (!editingValue.trim() || !Number.isFinite(numericValue))) {
+      setEditError("Enter a valid number.");
+      return;
+    }
 
     if (editObjectType === "Customer" && newData.customers[row]) {
       const c = newData.customers[row];
       const origCustomer = production.customers.find((pc) => pc.customerId === c.customerId);
-      const oldValue = String((c as any)[col]);
+      const oldValue = String(col === "monthlyRate" ? c.monthlyRate ?? "—" : c.name);
       if (col === "monthlyRate") {
-        (c as any)[col] = parseInt(editingValue, 10) || 0;
+        c.monthlyRate = numericValue;
       } else {
-        (c as any)[col] = editingValue;
+        c.name = editingValue;
       }
       if (origCustomer && !newChanges.find((ch) => ch.objectId === c.customerId && ch.kind === "added")) {
         const existingChange = newChanges.findIndex(
           (ch) => ch.objectId === c.customerId && ch.field === col,
         );
         if (existingChange >= 0) {
-          newChanges[existingChange].newValue = editingValue;
+          newChanges[existingChange] = { ...newChanges[existingChange], newValue: editingValue };
         } else {
           newChanges.push({
             objectType: "Customer",
@@ -689,18 +707,14 @@ export default function Scenarios() {
     } else if (editObjectType === "ServiceJob" && newData.jobs[row]) {
       const j = newData.jobs[row];
       const origJob = production.jobs.find((pj) => pj.jobId === j.jobId);
-      const oldValue = String((j as any)[col]);
-      if (col === "amountCharged") {
-        (j as any)[col] = parseInt(editingValue, 10) || 0;
-      } else {
-        (j as any)[col] = editingValue;
-      }
+      const oldValue = String(j.amountCharged ?? "—");
+      j.amountCharged = numericValue;
       if (origJob && !newChanges.find((ch) => ch.objectId === j.jobId && ch.kind === "added")) {
         const existingChange = newChanges.findIndex(
           (ch) => ch.objectId === j.jobId && ch.field === col,
         );
         if (existingChange >= 0) {
-          newChanges[existingChange].newValue = editingValue;
+          newChanges[existingChange] = { ...newChanges[existingChange], newValue: editingValue };
         } else {
           newChanges.push({
             objectType: "ServiceJob",
@@ -716,18 +730,15 @@ export default function Scenarios() {
     } else if (editObjectType === "TreatmentProduct" && newData.products[row]) {
       const p = newData.products[row];
       const origProduct = production.products.find((pp) => pp.productId === p.productId);
-      const oldValue = String((p as any)[col]);
-      if (col === "stockQty" || col === "minStockLevel") {
-        (p as any)[col] = parseInt(editingValue, 10) || 0;
-      } else {
-        (p as any)[col] = editingValue;
-      }
+      const field = col === "minStockLevel" ? "minStockLevel" : "stockQty";
+      const oldValue = String(p[field] ?? "—");
+      p[field] = numericValue;
       if (origProduct && !newChanges.find((ch) => ch.objectId === p.productId && ch.kind === "added")) {
         const existingChange = newChanges.findIndex(
           (ch) => ch.objectId === p.productId && ch.field === col,
         );
         if (existingChange >= 0) {
-          newChanges[existingChange].newValue = editingValue;
+          newChanges[existingChange] = { ...newChanges[existingChange], newValue: editingValue };
         } else {
           newChanges.push({
             objectType: "TreatmentProduct",
@@ -745,6 +756,7 @@ export default function Scenarios() {
     updateScenarioData(activeScenario.id, newData, newChanges);
     setEditingCell(null);
     setEditingValue("");
+    setEditError(null);
   }
 
   /* ------ Check if cell was modified ------ */
@@ -808,7 +820,7 @@ export default function Scenarios() {
   /*  Render: Loading                                                  */
   /* ---------------------------------------------------------------- */
 
-  if (loading || !production) {
+  if (loading && !production && !activeScenario) {
     return (
       <div style={{ padding: 30 }}>
         <PageHeader title="Scenarios (What-if Analysis)" />
@@ -836,7 +848,7 @@ export default function Scenarios() {
     return (
       <div>
         <Callout intent={Intent.PRIMARY} icon="comparison" style={{ marginBottom: 20 }}>
-          Comparing <strong>Production</strong> with <strong>Scenario: {activeScenario.name}</strong>
+          Comparing <strong>Saved baseline</strong> with <strong>Scenario: {activeScenario.name}</strong>
           {" \u2014 "}{activeScenario.changes.length} change(s) applied
         </Callout>
 
@@ -844,8 +856,8 @@ export default function Scenarios() {
         <div style={S.compareGrid}>
           <Card elevation={Elevation.TWO} style={S.compareColumn}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16 }}>
-              <Tag intent={Intent.SUCCESS} large round>PRODUCTION</Tag>
-              <span style={{ fontSize: "0.85rem", color: "#5C7080" }}>Current live data</span>
+              <Tag intent={Intent.SUCCESS} large round>BASELINE</Tag>
+              <span style={{ fontSize: "0.85rem", color: "#5C7080" }}>Captured when the scenario was created</span>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
               {([
@@ -980,11 +992,18 @@ export default function Scenarios() {
             <InputGroup
               small
               value={editingValue}
-              onChange={(e) => setEditingValue(e.target.value)}
+              onChange={(e) => {
+                setEditingValue(e.target.value);
+                setEditError(null);
+              }}
               onBlur={commitEdit}
               onKeyDown={(e) => {
                 if (e.key === "Enter") commitEdit();
-                if (e.key === "Escape") { setEditingCell(null); setEditingValue(""); }
+                if (e.key === "Escape") {
+                  setEditingCell(null);
+                  setEditingValue("");
+                  setEditError(null);
+                }
               }}
               autoFocus
               style={{ minWidth: 80 }}
@@ -1026,7 +1045,7 @@ export default function Scenarios() {
                       {c.status}
                     </Tag>
                   </td>
-                  <td>{editableCell(i, c.customerId, "monthlyRate", String(c.monthlyRate))}</td>
+                  <td>{editableCell(i, c.customerId, "monthlyRate", c.monthlyRate?.toString() ?? "—")}</td>
                   <td style={{ fontSize: "0.85rem", maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis" }}>
                     {c.address ?? "\u2014"}
                   </td>
@@ -1074,7 +1093,7 @@ export default function Scenarios() {
                       {j.status}
                     </Tag>
                   </td>
-                  <td>{editableCell(i, j.jobId, "amountCharged", String(j.amountCharged))}</td>
+                  <td>{editableCell(i, j.jobId, "amountCharged", j.amountCharged?.toString() ?? "—")}</td>
                 </tr>
               ))}
             </tbody>
@@ -1101,8 +1120,8 @@ export default function Scenarios() {
                   <td><code style={{ fontSize: "0.8rem" }}>{p.productId}</code></td>
                   <td>{p.name}</td>
                   <td><Tag minimal>{p.category ?? "\u2014"}</Tag></td>
-                  <td>{editableCell(i, p.productId, "stockQty", String(p.stockQty))}</td>
-                  <td>{p.minStockLevel}</td>
+                  <td>{editableCell(i, p.productId, "stockQty", p.stockQty?.toString() ?? "—")}</td>
+                  <td>{p.minStockLevel ?? "—"}</td>
                   <td>{p.unit ?? "\u2014"}</td>
                 </tr>
               ))}
@@ -1137,8 +1156,8 @@ export default function Scenarios() {
                     {t.status}
                   </Tag>
                 </td>
-                <td>{t.rating.toFixed(1)}</td>
-                <td>{t.activeJobCount}</td>
+                <td>{t.rating?.toFixed(1) ?? "—"}</td>
+                <td>{t.activeJobCount ?? "—"}</td>
                 <td>{t.specialization ?? "\u2014"}</td>
               </tr>
             ))}
@@ -1257,19 +1276,6 @@ export default function Scenarios() {
 
           <div style={{ marginTop: 16, borderTop: "1px solid #E1E8ED", paddingTop: 12 }}>
             <Button
-              intent={Intent.PRIMARY}
-              icon="tick"
-              text="Apply to Production"
-              fill
-              style={{ marginBottom: 8 }}
-              onClick={() => {
-                // In a real app, this would POST changes to the API
-                alert(
-                  `Would apply ${activeScenario.changes.length} change(s) to production via API.\n\nIn demo mode, changes are local only.`,
-                );
-              }}
-            />
-            <Button
               intent={Intent.DANGER}
               icon="trash"
               text="Discard Scenario"
@@ -1293,7 +1299,7 @@ export default function Scenarios() {
         title="Scenarios (What-if Analysis)"
         actions={
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <Button icon="refresh" minimal onClick={loadData} />
+            <Button icon="refresh" text="Refresh Baseline" loading={loading} onClick={() => setRefresh((value) => value + 1)} />
           </div>
         }
       />
@@ -1301,7 +1307,7 @@ export default function Scenarios() {
       {/* Top bar: scenario controls */}
       <div style={S.topBar}>
         <Tag intent={Intent.SUCCESS} large round icon="tick-circle">
-          Production
+          {baseline?.ontologyName ?? "Baseline"}
         </Tag>
 
         {scenarios.length > 0 && (
@@ -1341,6 +1347,7 @@ export default function Scenarios() {
           intent={Intent.PRIMARY}
           icon="git-branch"
           text="Create Scenario"
+          disabled={!canCreateScenario}
           onClick={() => setShowCreateDialog(true)}
         />
       </div>
@@ -1352,12 +1359,26 @@ export default function Scenarios() {
           icon="git-branch"
           style={{ marginBottom: 20 }}
         >
-          <strong>Branch: {activeScenario.name}</strong> {" \u2014 "}
-          Editing in sandbox mode. Changes are local and do not affect production data.
+          <strong>{activeScenario.name}</strong> {" \u2014 "}
+          Changes are kept on this page. Comparisons use the data captured when this scenario was created.
           <span style={{ float: "right", fontSize: "0.8rem", color: "#5C7080" }}>
             Created {new Date(activeScenario.createdAt).toLocaleString()}
           </span>
         </Callout>
+      )}
+
+      {loadError && (
+        <Callout intent={Intent.DANGER} title="Could not load baseline" style={{ marginBottom: 16 }}>
+          {loadError}{baseline && " Showing the last successful baseline."}
+        </Callout>
+      )}
+      {!loading && !loadError && !baseline && (
+        <Callout icon="info-sign" title="No pest control ontology" style={{ marginBottom: 16 }}>
+          Load a pest control ontology to create a scenario.
+        </Callout>
+      )}
+      {activeScenario && editError && (
+        <Callout intent={Intent.DANGER} style={{ marginBottom: 16 }}>{editError}</Callout>
       )}
 
       {/* Compare mode */}
@@ -1367,12 +1388,10 @@ export default function Scenarios() {
       {!compareMode && activeScenario && renderEditor()}
 
       {/* No active scenario: show templates */}
-      {!activeScenario && (
+      {!activeScenario && canCreateScenario && (
         <>
           <Callout icon="info-sign" style={{ marginBottom: 20 }}>
-            <strong>Scenarios</strong> let you branch your ontology like Git for data.
-            Create a sandbox, modify objects without affecting production, and compare outcomes side-by-side.
-            Foundry calls this "Treating Your Business Like Code."
+            Create a local scenario to edit a copy of the baseline and compare the results.
           </Callout>
 
           <h4 style={{ margin: "0 0 16px", fontWeight: 600, display: "flex", alignItems: "center", gap: 8 }}>
@@ -1399,7 +1418,7 @@ export default function Scenarios() {
                 <div style={S.templateAccent(tpl.color)} />
                 <div style={{ paddingTop: 8 }}>
                   <div style={S.templateIcon(tpl.color)}>
-                    <Icon icon={tpl.icon as any} size={22} color={tpl.color} />
+                    <Icon icon={tpl.icon} size={22} color={tpl.color} />
                   </div>
                   <h4 style={{ margin: "0 0 8px", fontSize: "1rem", fontWeight: 600 }}>{tpl.name}</h4>
                   <p style={{ fontSize: "0.85rem", color: "#5C7080", margin: "0 0 12px", lineHeight: 1.4 }}>
@@ -1416,34 +1435,34 @@ export default function Scenarios() {
               </Card>
             ))}
           </div>
-
-          {/* Production KPI summary */}
-          {prodKPIs && (
-            <Card elevation={Elevation.ONE} style={{ padding: 24, borderRadius: 8 }}>
-              <h4 style={{ margin: "0 0 16px", fontWeight: 600, display: "flex", alignItems: "center", gap: 8 }}>
-                <Icon icon="dashboard" size={16} /> Production Baseline
-              </h4>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: 12 }}>
-                {([
-                  ["Total Revenue", formatRupiah(prodKPIs.totalRevenue), "#2B95D6"],
-                  ["Active Customers", String(prodKPIs.activeCustomers), "#0A6640"],
-                  ["Total Jobs", String(prodKPIs.totalJobs), "#D9822B"],
-                  ["Scheduled", String(prodKPIs.scheduledJobs), "#BF7326"],
-                  ["Completed", String(prodKPIs.completedJobs), "#0F9960"],
-                  ["Technicians", String(prodKPIs.technicianCount), "#634DBF"],
-                  ["Stock Units", String(prodKPIs.totalStock), "#A82A2A"],
-                  ["Avg Job Value", formatRupiah(Math.round(prodKPIs.avgJobValue)), "#5C7080"],
-                ] as [string, string, string][]).map(([label, val, color]) => (
-                  <div key={label} style={{ textAlign: "center", padding: 14, background: "#F5F8FA", borderRadius: 8, position: "relative", overflow: "hidden" }}>
-                    <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 3, background: color }} />
-                    <div style={{ fontSize: "0.7rem", color: "#5C7080", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 4 }}>{label}</div>
-                    <div style={{ fontSize: "1.15rem", fontWeight: 700 }}>{val}</div>
-                  </div>
-                ))}
-              </div>
-            </Card>
-          )}
         </>
+      )}
+
+      {/* Production KPI summary */}
+      {!activeScenario && prodKPIs && (
+        <Card elevation={Elevation.ONE} style={{ padding: 24, borderRadius: 8 }}>
+          <h4 style={{ margin: "0 0 16px", fontWeight: 600, display: "flex", alignItems: "center", gap: 8 }}>
+            <Icon icon="dashboard" size={16} /> Production Baseline
+          </h4>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: 12 }}>
+            {([
+              ["Total Revenue", formatRupiah(prodKPIs.totalRevenue), "#2B95D6"],
+              ["Active Customers", String(prodKPIs.activeCustomers), "#0A6640"],
+              ["Total Jobs", String(prodKPIs.totalJobs), "#D9822B"],
+              ["Scheduled", String(prodKPIs.scheduledJobs), "#BF7326"],
+              ["Completed", String(prodKPIs.completedJobs), "#0F9960"],
+              ["Technicians", String(prodKPIs.technicianCount), "#634DBF"],
+              ["Stock Units", String(prodKPIs.totalStock), "#A82A2A"],
+              ["Avg Job Value", formatRupiah(Math.round(prodKPIs.avgJobValue)), "#5C7080"],
+            ] as [string, string, string][]).map(([label, val, color]) => (
+              <div key={label} style={{ textAlign: "center", padding: 14, background: "#F5F8FA", borderRadius: 8, position: "relative", overflow: "hidden" }}>
+                <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 3, background: color }} />
+                <div style={{ fontSize: "0.7rem", color: "#5C7080", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 4 }}>{label}</div>
+                <div style={{ fontSize: "1.15rem", fontWeight: 700 }}>{val}</div>
+              </div>
+            ))}
+          </div>
+        </Card>
       )}
 
       {/* Create scenario dialog */}
@@ -1456,8 +1475,7 @@ export default function Scenarios() {
       >
         <div style={{ padding: 20 }}>
           <p style={{ marginBottom: 16, color: "#5C7080" }}>
-            This will create a sandbox branch of your current production data.
-            All edits remain local until you choose to apply them.
+            Creates an editable copy of the current baseline for this page.
           </p>
           <InputGroup
             placeholder="Scenario name (e.g., Q2 Budget Plan)"
@@ -1466,7 +1484,7 @@ export default function Scenarios() {
             large
             leftIcon="label"
             onKeyDown={(e) => {
-              if (e.key === "Enter" && newScenarioName.trim()) {
+              if (e.key === "Enter" && canCreateScenario && newScenarioName.trim()) {
                 createScenario(newScenarioName.trim());
                 setShowCreateDialog(false);
                 setNewScenarioName("");
@@ -1478,8 +1496,8 @@ export default function Scenarios() {
             <Button
               intent={Intent.PRIMARY}
               icon="git-branch"
-              text="Create Branch"
-              disabled={!newScenarioName.trim()}
+              text="Create Scenario"
+              disabled={!canCreateScenario || !newScenarioName.trim()}
               onClick={() => {
                 createScenario(newScenarioName.trim());
                 setShowCreateDialog(false);

@@ -38,10 +38,11 @@ export default function ChartWidget({
   property,
   title,
 }: ChartWidgetProps) {
-  const aggregation =
+  const aggregation = useMemo(() =>
     aggregationType === "count"
       ? [{ type: "count" }]
-      : [{ type: aggregationType, property: property ?? "" }];
+      : [{ type: aggregationType, property: property ?? "" }],
+  [aggregationType, property]);
 
   const { data, loading, error } = useAggregation({
     ontologyRid,

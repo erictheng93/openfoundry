@@ -17,7 +17,7 @@ import {
 } from "@blueprintjs/core";
 import type { IconName } from "@blueprintjs/icons";
 import PageHeader from "../components/PageHeader";
-import { API_BASE_URL } from "../config";
+import { listOntologies, loadObjectProperties, type ObjectProperties, type OntologySummary } from "../lib/ontologyRecords";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -37,12 +37,6 @@ interface WorkbookCell {
   source: string;
   output: CellOutput | null;
   status: CellStatus;
-}
-
-interface OntologyMeta {
-  rid: string;
-  apiName: string;
-  displayName: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -77,7 +71,7 @@ GROUP BY pestType`,
     source: `// Top 3 technicians by rating
 const techs = await foundry.objects.load("Technician")
 const ranked = techs.sort((a, b) => b.rating - a.rating).slice(0, 3)
-ranked.map(t => ({ name: t.name, rating: t.rating / 10, region: t.region }))`,
+return ranked.map(t => ({ name: t.name, rating: t.rating / 10, region: t.region }))`,
     output: null,
     status: "idle",
   },
@@ -101,55 +95,6 @@ let cellCounter = 0;
 function nextCellId(): string {
   cellCounter += 1;
   return `cell-${Date.now()}-${cellCounter}`;
-}
-
-function authHeaders(): Record<string, string> {
-  const token = localStorage.getItem("token");
-  const h: Record<string, string> = { "Content-Type": "application/json" };
-  if (token) h["Authorization"] = `Bearer ${token}`;
-  return h;
-}
-
-async function fetchOntologies(): Promise<OntologyMeta[]> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v2/ontologies`, {
-      headers: authHeaders(),
-    });
-    if (!res.ok) return [];
-    const body = await res.json();
-    return (body?.data ?? []).map((o: any) => ({
-      rid: o.rid,
-      apiName: o.apiName ?? o.rid,
-      displayName: o.displayName ?? o.apiName ?? o.rid,
-    }));
-  } catch {
-    return [];
-  }
-}
-
-async function loadObjects(
-  ontologyRid: string,
-  objectType: string,
-): Promise<Record<string, any>[]> {
-  try {
-    const res = await fetch(
-      `${API_BASE_URL}/api/v2/ontologies/${ontologyRid}/objectSets/loadObjects`,
-      {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({
-          objectSet: { type: "base", objectType },
-          select: [],
-          pageSize: 500,
-        }),
-      },
-    );
-    if (!res.ok) return [];
-    const body = await res.json();
-    return (body?.data ?? []).map((o: any) => o.properties ?? o);
-  } catch {
-    return [];
-  }
 }
 
 function prettyHeader(key: string): string {
@@ -192,7 +137,7 @@ function renderMarkdown(src: string): string {
 /* ------------------------------------------------------------------ */
 
 interface ParsedSQL {
-  selectFields: { expr: string; alias: string; aggFunc?: string; sourceAlias?: string }[];
+  selectFields: { expr: string; alias: string; aggFunc?: string }[];
   fromTable: string;
   fromAlias?: string;
   join?: { table: string; alias?: string; leftKey: string; rightKey: string };
@@ -202,10 +147,10 @@ interface ParsedSQL {
 }
 
 function parseSQL(sql: string): ParsedSQL {
-  const norm = sql.replace(/\s+/g, " ").trim();
+  const norm = sql.trim().replace(/;$/, "").trimEnd();
 
   // SELECT
-  const selectMatch = norm.match(/SELECT\s+(.+?)\s+FROM\s/i);
+  const selectMatch = norm.match(/^SELECT\s+([\s\S]+?)\s+FROM\s/i);
   if (!selectMatch) throw new Error("Invalid SQL: missing SELECT ... FROM");
 
   const rawFields = splitTopLevel(selectMatch[1]);
@@ -222,12 +167,7 @@ function parseSQL(sql: string): ParsedSQL {
     }
 
     // Check for table.field notation
-    const dotMatch = expr.match(/^(\w+)\.(\w+)$/);
-    if (dotMatch) {
-      return { expr: dotMatch[2], alias: alias.includes(".") ? dotMatch[2] : alias, sourceAlias: dotMatch[1] };
-    }
-
-    return { expr, alias };
+    return { expr, alias: alias === expr ? alias.split(".").at(-1)! : alias };
   });
 
   // FROM
@@ -252,28 +192,19 @@ function parseSQL(sql: string): ParsedSQL {
 
   // WHERE
   let where: ParsedSQL["where"] | undefined;
-  const whereMatch = norm.match(/WHERE\s+(\w+(?:\.\w+)?)\s*(=|!=|<>|>|<|>=|<=|LIKE)\s*'?([^']*?)'?(?:\s+(?:GROUP|ORDER|LIMIT|$))/i);
-  if (whereMatch) {
-    const wField = whereMatch[1].includes(".") ? whereMatch[1].split(".")[1] : whereMatch[1];
-    where = { field: wField, op: whereMatch[2], value: whereMatch[3].trim() };
-  }
+  const whereMatch = norm.match(/WHERE\s+(\w+(?:\.\w+)?)\s*(>=|<=|!=|<>|=|>|<|LIKE)\s*(?:'([^']*)'|([^\s]+))(?=\s+(?:GROUP\s+BY|ORDER\s+BY)|\s*$)/i);
+  if (whereMatch) where = { field: whereMatch[1], op: whereMatch[2].toUpperCase(), value: whereMatch[3] ?? whereMatch[4] };
 
   // GROUP BY
   let groupBy: string[] | undefined;
-  const groupMatch = norm.match(/GROUP\s+BY\s+(.+?)(?:\s+(?:ORDER|HAVING|LIMIT|$))/i);
-  if (groupMatch) {
-    groupBy = groupMatch[1].split(",").map((g) => {
-      const s = g.trim();
-      return s.includes(".") ? s.split(".")[1] : s;
-    });
-  }
+  const groupMatch = norm.match(/GROUP\s+BY\s+([\w.]+(?:\s*,\s*[\w.]+)*)(?=\s+ORDER\s+BY|\s*$)/i);
+  if (groupMatch) groupBy = groupMatch[1].split(",").map((field) => field.trim());
 
   // ORDER BY
   let orderBy: ParsedSQL["orderBy"] | undefined;
   const orderMatch = norm.match(/ORDER\s+BY\s+(\w+(?:\.\w+)?)\s*(ASC|DESC)?/i);
   if (orderMatch) {
-    const oField = orderMatch[1].includes(".") ? orderMatch[1].split(".")[1] : orderMatch[1];
-    orderBy = { field: oField, dir: (orderMatch[2]?.toUpperCase() ?? "ASC") as "ASC" | "DESC" };
+    orderBy = { field: orderMatch[1], dir: orderMatch[2]?.toUpperCase() === "DESC" ? "DESC" : "ASC" };
   }
 
   return { selectFields, fromTable, fromAlias, join, where, groupBy, orderBy };
@@ -302,164 +233,100 @@ function splitTopLevel(s: string): string[] {
 /*  SQL execution engine                                               */
 /* ------------------------------------------------------------------ */
 
+function fieldValue(row: ObjectProperties | undefined, field: string): unknown {
+  if (!row) return undefined;
+  const key = field.replace(".", "__");
+  return Object.hasOwn(row, key) ? row[key] : row[field.split(".").at(-1)!];
+}
+
+function projectRow(fields: ParsedSQL["selectFields"], rows: ObjectProperties[]): ObjectProperties {
+  return Object.fromEntries(fields.map(({ expr, alias, aggFunc }) => {
+    if (!aggFunc) return [alias, fieldValue(rows[0], expr) ?? null];
+    const values = rows.map((row) => fieldValue(row, expr)).filter((value) => value != null);
+    if (aggFunc === "COUNT") return [alias, expr === "*" ? rows.length : values.length];
+    const numbers = values.map(Number).filter(Number.isFinite);
+    const sum = numbers.reduce((total, value) => total + value, 0);
+    return [alias, numbers.length === 0 ? null : aggFunc === "AVG" ? sum / numbers.length : sum];
+  }));
+}
+
 async function executeSQL(
   parsed: ParsedSQL,
   ontologyRid: string,
-): Promise<{ columns: string[]; rows: Record<string, any>[] }> {
-  // Load primary table
-  let rows = await loadObjects(ontologyRid, parsed.fromTable);
-  if (rows.length === 0) throw new Error(`No data found for type "${parsed.fromTable}"`);
+): Promise<{ columns: string[]; rows: ObjectProperties[] }> {
+  let rows = await loadObjectProperties(ontologyRid, parsed.fromTable);
 
-  // JOIN
-  if (parsed.join) {
-    const joinRows = await loadObjects(ontologyRid, parsed.join.table);
-    if (joinRows.length === 0) throw new Error(`No data found for join type "${parsed.join.table}"`);
-
-    const merged: Record<string, any>[] = [];
-    for (const left of rows) {
-      for (const right of joinRows) {
-        if (String(left[parsed.join.leftKey]) === String(right[parsed.join.rightKey])) {
-          // Merge, prefixing with aliases when needed
-          const combined: Record<string, any> = {};
-          for (const [k, v] of Object.entries(left)) combined[k] = v;
-          for (const [k, v] of Object.entries(right)) {
-            if (!(k in combined)) combined[k] = v;
-            // Also store with join alias prefix for disambiguation
-            if (parsed.join!.alias) combined[`${parsed.join!.alias}__${k}`] = v;
-          }
-          if (parsed.fromAlias) {
-            for (const [k, v] of Object.entries(left))
-              combined[`${parsed.fromAlias}__${k}`] = v;
-          }
-          merged.push(combined);
-        }
-      }
+  const { join } = parsed;
+  if (join) {
+    const joinRows = await loadObjectProperties(ontologyRid, join.table);
+    const matches = new Map<string, ObjectProperties[]>();
+    for (const row of joinRows) {
+      const key = row[join.rightKey];
+      if (key == null) continue;
+      const existing = matches.get(String(key));
+      if (existing) existing.push(row);
+      else matches.set(String(key), [row]);
     }
-    rows = merged;
+    rows = rows.flatMap((left) => {
+      const key = left[join.leftKey];
+      if (key == null) return [];
+      return (matches.get(String(key)) ?? []).map((right) => {
+        const combined = { ...right, ...left };
+        for (const [name, value] of Object.entries(right)) combined[`${join.alias}__${name}`] = value;
+        if (parsed.fromAlias) {
+          for (const [name, value] of Object.entries(left)) combined[`${parsed.fromAlias}__${name}`] = value;
+        }
+        return combined;
+      });
+    });
   }
 
-  // WHERE
   if (parsed.where) {
     const { field, op, value } = parsed.where;
-    rows = rows.filter((r) => {
-      const rv = r[field];
-      const sv = String(rv);
+    rows = rows.filter((row) => {
+      const actual = fieldValue(row, field);
+      if (actual == null) return false;
       switch (op) {
-        case "=": return sv === value;
-        case "!=": case "<>": return sv !== value;
-        case ">": return Number(rv) > Number(value);
-        case "<": return Number(rv) < Number(value);
-        case ">=": return Number(rv) >= Number(value);
-        case "<=": return Number(rv) <= Number(value);
-        case "LIKE": return sv.toLowerCase().includes(value.replace(/%/g, "").toLowerCase());
-        default: return true;
+        case "=": return String(actual) === value;
+        case "!=": case "<>": return String(actual) !== value;
+        case ">": return Number(actual) > Number(value);
+        case "<": return Number(actual) < Number(value);
+        case ">=": return Number(actual) >= Number(value);
+        case "<=": return Number(actual) <= Number(value);
+        case "LIKE": return String(actual).toLowerCase().includes(value.replace(/%/g, "").toLowerCase());
+        default: return false;
       }
     });
   }
 
-  // GROUP BY + aggregations
-  if (parsed.groupBy && parsed.groupBy.length > 0) {
-    const groups = new Map<string, Record<string, any>[]>();
+  if (parsed.groupBy) {
+    const { groupBy } = parsed;
+    const groups = new Map<string, ObjectProperties[]>();
     for (const row of rows) {
-      const key = parsed.groupBy.map((g) => String(row[g] ?? "")).join("||");
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key)!.push(row);
+      const key = JSON.stringify(groupBy.map((field) => fieldValue(row, field)));
+      const group = groups.get(key);
+      if (group) group.push(row);
+      else groups.set(key, [row]);
     }
-
-    const resultRows: Record<string, any>[] = [];
-    for (const [, groupRows] of groups) {
-      const out: Record<string, any> = {};
-      // Copy group-by fields from first row
-      for (const g of parsed.groupBy!) {
-        out[g] = groupRows[0][g];
-      }
-      // Compute aggregations
-      for (const sf of parsed.selectFields) {
-        if (sf.aggFunc) {
-          const vals = groupRows.map((r) => Number(r[sf.expr] ?? 0)).filter((n) => !isNaN(n));
-          switch (sf.aggFunc) {
-            case "COUNT":
-              out[sf.alias] = sf.expr === "*" ? groupRows.length : vals.length;
-              break;
-            case "SUM":
-              out[sf.alias] = vals.reduce((a, b) => a + b, 0);
-              break;
-            case "AVG":
-              out[sf.alias] = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
-              break;
-          }
-        } else if (!parsed.groupBy!.includes(sf.expr)) {
-          out[sf.alias] = groupRows[0][sf.expr];
-        }
-      }
-      resultRows.push(out);
-    }
-    rows = resultRows;
+    rows = Array.from(groups.values(), (group) => projectRow(parsed.selectFields, group));
+  } else if (parsed.selectFields.some((field) => field.aggFunc)) {
+    rows = [projectRow(parsed.selectFields, rows)];
   } else {
-    // No GROUP BY — project selected fields
-    rows = rows.map((r) => {
-      const out: Record<string, any> = {};
-      for (const sf of parsed.selectFields) {
-        if (sf.aggFunc) {
-          // Aggregate without GROUP BY = whole-table aggregate
-          // Handled below
-          continue;
-        }
-        out[sf.alias] = r[sf.expr] ?? r[sf.alias] ?? null;
-      }
-      return out;
-    });
-
-    // Whole-table aggregates without GROUP BY
-    const hasAgg = parsed.selectFields.some((sf) => sf.aggFunc);
-    if (hasAgg) {
-      const out: Record<string, any> = {};
-      for (const sf of parsed.selectFields) {
-        if (sf.aggFunc) {
-          const allRows = rows;
-          const vals = allRows.map((r) => Number(r[sf.expr] ?? 0)).filter((n) => !isNaN(n));
-          switch (sf.aggFunc) {
-            case "COUNT": out[sf.alias] = sf.expr === "*" ? allRows.length : vals.length; break;
-            case "SUM": out[sf.alias] = vals.reduce((a, b) => a + b, 0); break;
-            case "AVG": out[sf.alias] = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : 0; break;
-          }
-        } else {
-          out[sf.alias] = rows[0]?.[sf.alias] ?? null;
-        }
-      }
-      rows = [out];
-    }
+    rows = rows.map((row) => projectRow(parsed.selectFields, [row]));
   }
 
-  // ORDER BY
   if (parsed.orderBy) {
     const { field, dir } = parsed.orderBy;
-    // Also check alias names
-    const resolvedField =
-      rows.length > 0 && field in rows[0]
-        ? field
-        : parsed.selectFields.find((sf) => sf.alias === field)?.alias ?? field;
+    const resolvedField = parsed.selectFields.find((entry) => entry.alias === field || entry.expr === field)?.alias ?? field;
     rows.sort((a, b) => {
-      const av = a[resolvedField] ?? a[field] ?? 0;
-      const bv = b[resolvedField] ?? b[field] ?? 0;
-      const cmp = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv));
-      return dir === "DESC" ? -cmp : cmp;
+      const av = a[resolvedField] ?? 0;
+      const bv = b[resolvedField] ?? 0;
+      const comparison = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv));
+      return dir === "DESC" ? -comparison : comparison;
     });
   }
 
-  // Determine columns from select fields
-  const columns = parsed.selectFields.map((sf) => sf.alias);
-
-  // Make sure rows have all columns
-  rows = rows.map((r) => {
-    const out: Record<string, any> = {};
-    for (const col of columns) {
-      out[col] = r[col] ?? null;
-    }
-    return out;
-  });
-
-  return { columns, rows };
+  return { columns: parsed.selectFields.map((field) => field.alias), rows };
 }
 
 /* ------------------------------------------------------------------ */
@@ -473,10 +340,10 @@ async function executeCode(
   const foundry = {
     objects: {
       load: async (typeName: string) => {
-        return loadObjects(ontologyRid, typeName);
+        return loadObjectProperties(ontologyRid, typeName);
       },
       count: async (typeName: string) => {
-        const objs = await loadObjects(ontologyRid, typeName);
+        const objs = await loadObjectProperties(ontologyRid, typeName);
         return objs.length;
       },
     },
@@ -500,23 +367,31 @@ export default function CodeWorkbook() {
   const [cells, setCells] = useState<WorkbookCell[]>(() =>
     DEFAULT_CELLS.map((c) => ({ ...c, id: nextCellId() })),
   );
-  const [ontologies, setOntologies] = useState<OntologyMeta[]>([]);
+  const [ontologies, setOntologies] = useState<OntologySummary[]>([]);
   const [selectedOntology, setSelectedOntology] = useState("");
   const [loadingOntologies, setLoadingOntologies] = useState(true);
+  const [ontologyError, setOntologyError] = useState<string | null>(null);
+  const [ontologyRetry, setOntologyRetry] = useState(0);
 
   // Fetch ontologies on mount
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     (async () => {
       setLoadingOntologies(true);
-      const onts = await fetchOntologies();
-      if (cancelled) return;
-      setOntologies(onts);
-      if (onts.length > 0) setSelectedOntology(onts[0].rid);
-      setLoadingOntologies(false);
+      setOntologyError(null);
+      try {
+        const list = await listOntologies(controller.signal);
+        if (controller.signal.aborted) return;
+        setOntologies(list);
+        setSelectedOntology(list[0]?.rid ?? "");
+      } catch (error) {
+        if (!controller.signal.aborted) setOntologyError(error instanceof Error ? error.message : String(error));
+      } finally {
+        if (!controller.signal.aborted) setLoadingOntologies(false);
+      }
     })();
-    return () => { cancelled = true; };
-  }, []);
+    return () => controller.abort();
+  }, [ontologyRetry]);
 
   // ---- Cell operations ----
 
@@ -615,7 +490,7 @@ export default function CodeWorkbook() {
   // ---- Ontology options ----
 
   const ontologyOptions = useMemo(
-    () => ontologies.map((o) => ({ value: o.rid, label: o.displayName })),
+    () => ontologies.map((o) => ({ value: o.rid, label: o.displayName ?? o.apiName ?? o.rid })),
     [ontologies],
   );
 
@@ -661,12 +536,13 @@ export default function CodeWorkbook() {
             <Spinner size={16} />
           ) : (
             <HTMLSelect
+              aria-label="Ontology"
               value={selectedOntology}
               onChange={(e) => setSelectedOntology(e.target.value)}
               options={
                 ontologyOptions.length > 0
                   ? ontologyOptions
-                  : [{ value: "", label: "No ontologies" }]
+                  : [{ value: "", label: ontologyError ? "Ontologies unavailable" : "No ontologies" }]
               }
               minimal
               style={{ minWidth: 180 }}
@@ -709,6 +585,13 @@ export default function CodeWorkbook() {
           <Button icon="plus" text="Add Cell" small />
         </Popover>
       </Card>
+
+      {ontologyError && (
+        <Callout intent="danger" title="Could not load ontologies" style={{ marginBottom: 16 }}>
+          <p>{ontologyError}</p>
+          <Button onClick={() => setOntologyRetry((attempt) => attempt + 1)}>Retry</Button>
+        </Callout>
+      )}
 
       {/* ---- Info banner ---- */}
       <Callout

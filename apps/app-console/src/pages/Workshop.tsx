@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Button,
   Card,
@@ -13,7 +14,7 @@ import {
 } from "@blueprintjs/core";
 import type { IconName } from "@blueprintjs/icons";
 import PageHeader from "../components/PageHeader";
-import { API_BASE_URL } from "../config";
+import { listOntologies, loadObjectProperties } from "../lib/ontologyRecords";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -87,10 +88,10 @@ const PEST_CONTROL_WIDGETS: WidgetDef[] = [
   { id: wid(), kind: "kpi", title: "Active Jobs", colSpan: 3, rowSpan: 1, config: { objectType: "ServiceJob", aggregation: "count", filter: { status: ["scheduled", "in-progress"] }, icon: "briefcase", color: "#D9822B" } },
   { id: wid(), kind: "kpi", title: "Revenue", colSpan: 3, rowSpan: 1, config: { objectType: "ServiceJob", aggregation: "sum", property: "amountCharged", filter: { status: ["completed"] }, icon: "bank-account", color: "#0F9960", format: "currency" } },
   { id: wid(), kind: "kpi", title: "Low Stock Items", colSpan: 3, rowSpan: 1, config: { objectType: "TreatmentProduct", aggregation: "countWhere", predicate: "lowStock", icon: "warning-sign", color: "#DB3737" } },
-  { id: wid(), kind: "table", title: "Today's Scheduled Jobs", colSpan: 8, rowSpan: 2, config: { objectType: "ServiceJob", columns: ["jobId", "customerName", "technicianName", "pestType", "scheduledTime", "priority", "status"] } },
+  { id: wid(), kind: "table", title: "Service Jobs", colSpan: 8, rowSpan: 2, config: { objectType: "ServiceJob", columns: ["jobId", "customerName", "technicianName", "pestType", "scheduledDate", "priority", "status"] } },
   { id: wid(), kind: "status-list", title: "Technician Availability", colSpan: 4, rowSpan: 2, config: { objectType: "Technician", nameProperty: "name", statusProperty: "status", detailProperty: "specialization" } },
   { id: wid(), kind: "bar-chart", title: "Jobs by Pest Type", colSpan: 7, rowSpan: 2, config: { objectType: "ServiceJob", groupBy: "pestType", aggregation: "count" } },
-  { id: wid(), kind: "action-button", title: "Schedule New Job", colSpan: 5, rowSpan: 1, config: { actionType: "schedule-job", label: "Schedule New Job", intent: "primary", icon: "plus" } },
+  { id: wid(), kind: "action-button", title: "Schedule New Job", colSpan: 5, rowSpan: 1, config: { actionType: "schedule-new-job", label: "Schedule New Job", intent: "primary", icon: "plus" } },
 ];
 
 const TEMPLATES: Template[] = [
@@ -143,7 +144,7 @@ const TEMPLATES: Template[] = [
       { id: wid(), kind: "kpi", title: "Low Stock Alerts", colSpan: 3, rowSpan: 1, config: { objectType: "TreatmentProduct", aggregation: "countWhere", predicate: "lowStock", icon: "warning-sign", color: "#DB3737" } },
       { id: wid(), kind: "kpi", title: "Categories", colSpan: 3, rowSpan: 1, config: { objectType: "TreatmentProduct", aggregation: "distinctCount", property: "category", icon: "tag", color: "#634DBF" } },
       { id: wid(), kind: "kpi", title: "Total Units", colSpan: 3, rowSpan: 1, config: { objectType: "TreatmentProduct", aggregation: "sum", property: "stockQty", icon: "cube", color: "#0F9960" } },
-      { id: wid(), kind: "table", title: "Product Inventory", colSpan: 7, rowSpan: 2, config: { objectType: "TreatmentProduct", columns: ["productId", "name", "stockQty", "minStockLevel", "unit", "category"] } },
+      { id: wid(), kind: "table", title: "Product Inventory", colSpan: 7, rowSpan: 2, config: { objectType: "TreatmentProduct", columns: ["productId", "name", "stockQty", "minStockLevel", "category"] } },
       { id: wid(), kind: "pie-chart", title: "Stock by Category", colSpan: 5, rowSpan: 2, config: { objectType: "TreatmentProduct", groupBy: "category", aggregation: "sum", property: "stockQty" } },
     ],
   },
@@ -169,90 +170,30 @@ interface OntologyDataCache {
   [objectType: string]: OntologyRecord[];
 }
 
-async function fetchAllOntologyData(): Promise<OntologyDataCache> {
-  const cache: OntologyDataCache = {};
-  try {
-    const ontRes = await fetch(`${API_BASE_URL}/api/v2/ontologies`, {
-      headers: { "Content-Type": "application/json" },
-    });
-    if (!ontRes.ok) return getMockCache();
-    const ontologies = await ontRes.json();
-    const pestOnt = ontologies?.data?.find(
-      (o: any) =>
-        o.displayName?.toLowerCase().includes("pest") ||
-        o.apiName?.toLowerCase().includes("pest"),
-    );
-    if (!pestOnt) return getMockCache();
-    const rid = pestOnt.rid;
-    const types = ["Customer", "Technician", "ServiceJob", "TreatmentProduct"];
-    const results = await Promise.all(types.map((t) => loadObjects(rid, t)));
-    types.forEach((t, i) => {
-      cache[t] = results[i];
-    });
-    return cache;
-  } catch {
-    return getMockCache();
-  }
-}
+const WORKSHOP_TYPES = ["Customer", "Technician", "ServiceJob", "TreatmentProduct"];
 
-async function loadObjects(rid: string, objectType: string): Promise<any[]> {
-  const res = await fetch(
-    `${API_BASE_URL}/api/v2/ontologies/${rid}/objectSets/loadObjects`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ objectSet: { type: "base", objectType }, select: [] }),
-    },
-  );
-  if (!res.ok) return [];
-  const data = await res.json();
-  return (data?.data ?? []).map((o: any) => o.properties ?? o);
-}
+async function fetchAllOntologyData(signal: AbortSignal) {
+  const ontologies = await listOntologies(signal);
+  const ontology = ontologies.find((item) => item.apiName === "pest-control") ??
+    ontologies.find((item) => item.apiName?.toLowerCase().includes("pest") || item.displayName?.toLowerCase().includes("pest"));
+  if (!ontology) return null;
 
-function getMockCache(): OntologyDataCache {
-  const today = new Date().toISOString().slice(0, 10);
-  return {
-    Customer: [
-      { customerId: "C001", name: "PT Maju Sejahtera", status: "active", monthlyRate: 2500000, address: "Jl. Sudirman No. 45" },
-      { customerId: "C002", name: "CV Berkah Jaya", status: "active", monthlyRate: 1800000, address: "Jl. Thamrin No. 12" },
-      { customerId: "C003", name: "Toko Makmur", status: "active", monthlyRate: 950000, address: "Jl. Gatot Subroto No. 8" },
-      { customerId: "C004", name: "Restaurant Padang Sederhana", status: "active", monthlyRate: 1200000, address: "Jl. Rasuna Said No. 23" },
-      { customerId: "C005", name: "Hotel Grand Palace", status: "active", monthlyRate: 4500000, address: "Jl. Kuningan No. 7" },
-      { customerId: "C006", name: "Gudang Sentral Logistik", status: "inactive", monthlyRate: 0, address: "Jl. Cilandak KKO" },
-      { customerId: "C007", name: "RS Medika Utama", status: "active", monthlyRate: 3200000, address: "Jl. HR Rasuna Said" },
-      { customerId: "C008", name: "Sekolah Nusantara", status: "active", monthlyRate: 1500000, address: "Jl. Pramuka No. 33" },
-    ],
-    Technician: [
-      { technicianId: "T001", name: "Budi Santoso", status: "on-job", rating: 4.8, activeJobCount: 2, specialization: "Termites" },
-      { technicianId: "T002", name: "Agus Prayitno", status: "available", rating: 4.5, activeJobCount: 0, specialization: "General" },
-      { technicianId: "T003", name: "Deni Kurniawan", status: "on-job", rating: 4.9, activeJobCount: 1, specialization: "Rodents" },
-      { technicianId: "T004", name: "Eko Wahyudi", status: "available", rating: 4.2, activeJobCount: 0, specialization: "Mosquitoes" },
-      { technicianId: "T005", name: "Fajar Nugroho", status: "off-duty", rating: 4.6, activeJobCount: 0, specialization: "Cockroaches" },
-      { technicianId: "T006", name: "Gilang Ramadhan", status: "on-job", rating: 4.7, activeJobCount: 1, specialization: "Termites" },
-    ],
-    ServiceJob: [
-      { jobId: "J001", customerId: "C001", customerName: "PT Maju Sejahtera", technicianId: "T001", technicianName: "Budi Santoso", scheduledDate: today, scheduledTime: "08:00", pestType: "Termites", priority: "high", status: "in-progress", amountCharged: 3500000, customerRating: 5, followUpRequired: "no" },
-      { jobId: "J002", customerId: "C004", customerName: "Restaurant Padang Sederhana", technicianId: "T003", technicianName: "Deni Kurniawan", scheduledDate: today, scheduledTime: "09:30", pestType: "Cockroaches", priority: "urgent", status: "scheduled", amountCharged: 1200000, customerRating: 0, followUpRequired: "no" },
-      { jobId: "J003", customerId: "C005", customerName: "Hotel Grand Palace", technicianId: "T001", technicianName: "Budi Santoso", scheduledDate: today, scheduledTime: "13:00", pestType: "Bedbugs", priority: "high", status: "scheduled", amountCharged: 4800000, customerRating: 0, followUpRequired: "no" },
-      { jobId: "J004", customerId: "C009", customerName: "Mall Citra Plaza", technicianId: "T006", technicianName: "Gilang Ramadhan", scheduledDate: today, scheduledTime: "10:00", pestType: "Rodents", priority: "medium", status: "in-progress", amountCharged: 2800000, customerRating: 0, followUpRequired: "no" },
-      { jobId: "J005", customerId: "C002", customerName: "CV Berkah Jaya", technicianId: "T002", technicianName: "Agus Prayitno", scheduledDate: today, scheduledTime: "14:30", pestType: "Ants", priority: "low", status: "scheduled", amountCharged: 850000, customerRating: 0, followUpRequired: "no" },
-      { jobId: "J006", customerId: "C003", customerName: "Toko Makmur", technicianId: "T004", technicianName: "Eko Wahyudi", scheduledDate: today, scheduledTime: "15:00", pestType: "Mosquitoes", priority: "medium", status: "scheduled", amountCharged: 1100000, customerRating: 0, followUpRequired: "no" },
-      { jobId: "J007", customerId: "C007", customerName: "RS Medika Utama", technicianId: "T003", technicianName: "Deni Kurniawan", scheduledDate: "2026-03-02", pestType: "Termites", priority: "high", status: "completed", amountCharged: 5200000, customerRating: 5, followUpRequired: "yes" },
-      { jobId: "J008", customerId: "C008", customerName: "Sekolah Nusantara", technicianId: "T005", technicianName: "Fajar Nugroho", scheduledDate: "2026-03-03", pestType: "Cockroaches", priority: "medium", status: "completed", amountCharged: 1600000, customerRating: 4, followUpRequired: "yes" },
-      { jobId: "J009", customerId: "C001", customerName: "PT Maju Sejahtera", technicianId: "T001", technicianName: "Budi Santoso", scheduledDate: "2026-03-05", pestType: "Rodents", priority: "high", status: "completed", amountCharged: 3800000, customerRating: 5, followUpRequired: "no" },
-      { jobId: "J010", customerId: "C005", customerName: "Hotel Grand Palace", technicianId: "T006", technicianName: "Gilang Ramadhan", scheduledDate: "2026-03-06", pestType: "Bedbugs", priority: "urgent", status: "completed", amountCharged: 6200000, customerRating: 5, followUpRequired: "yes" },
-    ],
-    TreatmentProduct: [
-      { productId: "P001", name: "Termidor SC", stockQty: 12, minStockLevel: 10, unit: "liters", category: "Termiticide" },
-      { productId: "P002", name: "Demand CS", stockQty: 5, minStockLevel: 8, unit: "liters", category: "Insecticide" },
-      { productId: "P003", name: "Contrac Blox", stockQty: 18, minStockLevel: 15, unit: "kg", category: "Rodenticide" },
-      { productId: "P004", name: "Advion Gel", stockQty: 3, minStockLevel: 10, unit: "tubes", category: "Gel Bait" },
-      { productId: "P005", name: "Temprid FX", stockQty: 8, minStockLevel: 6, unit: "liters", category: "Insecticide" },
-      { productId: "P006", name: "Suspend Polyzone", stockQty: 2, minStockLevel: 5, unit: "liters", category: "Insecticide" },
-      { productId: "P007", name: "Dragnet SFR", stockQty: 15, minStockLevel: 8, unit: "liters", category: "Insecticide" },
-      { productId: "P008", name: "Gentrol IGR", stockQty: 6, minStockLevel: 10, unit: "units", category: "Growth Regulator" },
-    ],
-  };
+  const results = await Promise.all(WORKSHOP_TYPES.map(async (type) => {
+    try {
+      return [type, await loadObjectProperties(ontology.rid, type, signal)] as const;
+    } catch (error) {
+      throw new Error(type + ": " + (error instanceof Error ? error.message : String(error)));
+    }
+  }));
+  const data: OntologyDataCache = Object.fromEntries(results);
+  const customers = new Map(data.Customer.map((row) => [row.customerId, row.name]));
+  const technicians = new Map(data.Technician.map((row) => [row.technicianId, row.name]));
+  data.ServiceJob = data.ServiceJob.map((row) => ({
+    ...row,
+    customerName: customers.get(row.customerId) ?? row.customerId,
+    technicianName: technicians.get(row.technicianId) ?? row.technicianId,
+  }));
+  return { ontologyRid: ontology.rid, data };
 }
 
 /* ------------------------------------------------------------------ */
@@ -593,37 +534,60 @@ function RenderStatusList({ widget, data }: { widget: WidgetDef; data: OntologyD
   );
 }
 
-function RenderActionButton({ widget }: { widget: WidgetDef }) {
-  const [clicked, setClicked] = useState(false);
-  const { label, intent, icon } = widget.config;
+function RenderActionButton({ widget, ontologyRid }: { widget: WidgetDef; ontologyRid?: string }) {
+  const navigate = useNavigate();
+  const { actionType, label, intent, icon } = widget.config;
+  const hasAction = !!ontologyRid && !!actionType;
   return (
     <div style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: "8px 0" }}>
       <Button
         large
         intent={(intent ?? "primary") as Intent}
         icon={(icon ?? "play") as IconName}
-        text={clicked ? "Action triggered!" : label ?? widget.title}
-        onClick={() => { setClicked(true); setTimeout(() => setClicked(false), 2000); }}
+        text={label ?? widget.title}
+        disabled={!hasAction}
+        title={hasAction ? "Open action form" : "Configure an action and connect to its ontology"}
+        onClick={() => {
+          if (ontologyRid && actionType) navigate(`/actions?${new URLSearchParams({ ontology: ontologyRid, action: actionType })}`);
+        }}
         style={{ minWidth: 180 }}
       />
     </div>
   );
 }
 
-function RenderFilterBar(_props: { widget: WidgetDef }) {
+const EMPTY_JOB_FILTER = { search: "", status: "", priority: "" };
+type JobFilter = typeof EMPTY_JOB_FILTER;
+
+function RenderFilterBar({ filter, jobs, onChange }: {
+  filter: JobFilter;
+  jobs: OntologyRecord[];
+  onChange: (value: JobFilter) => void;
+}) {
+  const statuses = Array.from(new Set(jobs.flatMap(({ status }) => typeof status === "string" ? [status] : [])));
+  const priorities = Array.from(new Set(jobs.flatMap(({ priority }) => typeof priority === "string" ? [priority] : [])));
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
       <Icon icon="filter" size={14} style={{ color: "#5C7080" }} />
-      <InputGroup leftIcon="search" placeholder="Search..." style={{ width: 200 }} small />
+      <InputGroup
+        leftIcon="search" placeholder="Search service jobs…" aria-label="Search service jobs" style={{ width: 200 }} small
+        value={filter.search} onChange={(event) => onChange({ ...filter, search: event.target.value })}
+      />
       <div className="bp5-html-select" style={{ fontSize: "0.85rem" }}>
-        <select><option>All Statuses</option><option>Active</option><option>Completed</option></select>
+        <select aria-label="Job status" value={filter.status} onChange={(event) => onChange({ ...filter, status: event.target.value })}>
+          <option value="">All Statuses</option>
+          {statuses.map((status) => <option key={status}>{status}</option>)}
+        </select>
         <span className="bp5-icon bp5-icon-double-caret-vertical" />
       </div>
       <div className="bp5-html-select" style={{ fontSize: "0.85rem" }}>
-        <select><option>All Types</option><option>High Priority</option><option>Medium</option><option>Low</option></select>
+        <select aria-label="Job priority" value={filter.priority} onChange={(event) => onChange({ ...filter, priority: event.target.value })}>
+          <option value="">All Priorities</option>
+          {priorities.map((priority) => <option key={priority}>{priority}</option>)}
+        </select>
         <span className="bp5-icon bp5-icon-double-caret-vertical" />
       </div>
-      <Button small minimal icon="cross" text="Clear" />
+      <Button small minimal icon="cross" text="Clear" onClick={() => onChange(EMPTY_JOB_FILTER)} />
     </div>
   );
 }
@@ -633,7 +597,6 @@ function RenderText({ widget }: { widget: WidgetDef }) {
     <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
       <Icon icon="applications" size={20} style={{ color: "#137CBD" }} />
       <span style={{ fontSize: widget.config.fontSize ?? "1rem", fontWeight: 600 }}>{widget.config.text ?? widget.title}</span>
-      <Tag minimal round intent={Intent.SUCCESS} style={{ fontSize: "0.7rem" }}>LIVE</Tag>
     </div>
   );
 }
@@ -642,22 +605,27 @@ function RenderText({ widget }: { widget: WidgetDef }) {
 /*  Widget wrapper                                                     */
 /* ------------------------------------------------------------------ */
 
-function WidgetRenderer({ widget, data, selected, onSelect, onRemove }: {
+function WidgetRenderer({ widget, data, ontologyRid, filterBar, selected, onSelect, onRemove }: {
   widget: WidgetDef;
   data: OntologyDataCache;
+  ontologyRid?: string;
+  filterBar: React.ReactNode;
   selected: boolean;
   onSelect: () => void;
   onRemove: () => void;
 }) {
   const renderContent = () => {
+    if (widget.config.objectType && !data[widget.config.objectType]) {
+      return <p>Data unavailable for {widget.config.objectType}.</p>;
+    }
     switch (widget.kind) {
       case "kpi": return <RenderKpi widget={widget} data={data} />;
       case "table": return <RenderTable widget={widget} data={data} />;
       case "bar-chart": return <RenderBarChart widget={widget} data={data} />;
       case "pie-chart": return <RenderPieChart widget={widget} data={data} />;
       case "status-list": return <RenderStatusList widget={widget} data={data} />;
-      case "action-button": return <RenderActionButton widget={widget} />;
-      case "filter-bar": return <RenderFilterBar widget={widget} />;
+      case "action-button": return <RenderActionButton widget={widget} ontologyRid={ontologyRid} />;
+      case "filter-bar": return filterBar;
       case "text": return <RenderText widget={widget} />;
       default: return <div>Unknown widget type</div>;
     }
@@ -701,7 +669,7 @@ function ConfigPanel({ widget, onChange }: { widget: WidgetDef | null; onChange:
     );
   }
 
-  const objectTypes = ["Customer", "Technician", "ServiceJob", "TreatmentProduct"];
+  const objectTypes = WORKSHOP_TYPES;
 
   return (
     <div style={S.configPanel}>
@@ -807,6 +775,18 @@ function ConfigPanel({ widget, onChange }: { widget: WidgetDef | null; onChange:
         </>
       )}
 
+      {widget.kind === "action-button" && (
+        <>
+          <label style={labelStyle} htmlFor="workshop-action-type">Action API Name</label>
+          <InputGroup
+            id="workshop-action-type"
+            small
+            value={widget.config.actionType ?? ""}
+            onChange={(e) => onChange({ ...widget, config: { ...widget.config, actionType: e.target.value } })}
+          />
+        </>
+      )}
+
       <div style={{ marginTop: 16, padding: "10px 0", borderTop: "1px solid #E1E8ED" }}>
         <Callout icon="info-sign" intent={Intent.PRIMARY} style={{ fontSize: "0.8rem" }}>
           Changes apply instantly. Widget data refreshes from the connected Ontology API.
@@ -881,20 +861,30 @@ export default function Workshop() {
     () => defaultTemplate?.widgets.map((w) => ({ ...w, id: wid() })) ?? [],
   );
   const [selectedWidgetId, setSelectedWidgetId] = useState<string | null>(null);
-  const [data, setData] = useState<OntologyDataCache>({});
+  const [loaded, setLoaded] = useState<Awaited<ReturnType<typeof fetchAllOntologyData>>>(null);
   const [loading, setLoading] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
+  const [ontologyMissing, setOntologyMissing] = useState(false);
+  const [jobFilter, setJobFilter] = useState(EMPTY_JOB_FILTER);
   const [showBackDialog, setShowBackDialog] = useState(false);
+  const request = useRef<AbortController | null>(null);
 
   /* Fetch data when a template is selected */
   const loadData = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     setLoading(true);
+    setDataError(null);
     try {
-      const result = await fetchAllOntologyData();
-      setData(result);
-    } catch {
-      setData(getMockCache());
+      const result = await fetchAllOntologyData(controller.signal);
+      if (controller.signal.aborted) return;
+      setLoaded(result);
+      setOntologyMissing(result === null);
+    } catch (error) {
+      if (!controller.signal.aborted) setDataError(error instanceof Error ? error.message : String(error));
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, []);
 
@@ -903,9 +893,11 @@ export default function Workshop() {
     if (activeTemplate) {
       void loadData();
     }
+    return () => request.current?.abort();
   }, [activeTemplate, loadData]);
 
   const handleSelectTemplate = useCallback((t: Template) => {
+    setJobFilter(EMPTY_JOB_FILTER);
     setActiveTemplate(t);
     setWidgets(t.widgets.map((w) => ({ ...w, id: wid() })));
     setSelectedWidgetId(null);
@@ -966,6 +958,19 @@ export default function Workshop() {
     () => widgets.find((w) => w.id === selectedWidgetId) ?? null,
     [widgets, selectedWidgetId],
   );
+  const dashboardData = useMemo(() => {
+    if (!loaded) return {};
+    if (!widgets.some((widget) => widget.kind === "filter-bar")) return loaded.data;
+    const query = jobFilter.search.trim().toLowerCase();
+    return {
+      ...loaded.data,
+      ServiceJob: loaded.data.ServiceJob.filter((job) =>
+        (!jobFilter.status || job.status === jobFilter.status) &&
+        (!jobFilter.priority || job.priority === jobFilter.priority) &&
+        (!query || Object.values(job).some((value) => String(value).toLowerCase().includes(query)))
+      ),
+    };
+  }, [jobFilter, loaded, widgets]);
 
   /* ---- Gallery view ---- */
   if (!activeTemplate) {
@@ -974,7 +979,7 @@ export default function Workshop() {
         <PageHeader
           title="Workshop"
           subtitle="Build operational dashboards and applications"
-          actions={<Tag intent={Intent.PRIMARY} large round icon="applications">App Builder</Tag>}
+          actions={<Link className="bp5-button bp5-minimal" to="/workshop/edit">Widget Builder</Link>}
         />
         <TemplateGallery onSelect={handleSelectTemplate} />
       </>
@@ -990,14 +995,28 @@ export default function Workshop() {
         actions={
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Button icon="arrow-left" minimal onClick={handleBackToGallery}>Templates</Button>
+            <Link className="bp5-button bp5-minimal" to="/workshop/edit">Widget Builder</Link>
             <Tag intent={Intent.PRIMARY} round>{activeTemplate.name}</Tag>
             <Button icon="refresh" minimal onClick={loadData} loading={loading}>Refresh Data</Button>
-            <Tag minimal round intent={Intent.SUCCESS} icon="dot" style={{ fontSize: "0.75rem" }}>
-              {Object.values(data).reduce((s, arr) => s + arr.length, 0)} objects loaded
-            </Tag>
+            {loaded && (
+              <Tag minimal round intent={dataError ? Intent.WARNING : Intent.SUCCESS} icon="dot" style={{ fontSize: "0.75rem" }}>
+                {Object.values(loaded.data).reduce((s, rows) => s + rows.length, 0)} objects loaded
+              </Tag>
+            )}
           </div>
         }
       />
+
+      {dataError && (
+        <Callout intent="danger" title="Could not load Workshop data" style={{ marginBottom: 16 }}>
+          {dataError}{loaded && " Displaying data from the last successful load."}
+        </Callout>
+      )}
+      {!loading && !dataError && ontologyMissing && (
+        <Callout intent="warning" title="Pest Control ontology not found" style={{ marginBottom: 16 }}>
+          The templates need Pest Control ontology data.
+        </Callout>
+      )}
 
       <Dialog isOpen={showBackDialog} onClose={() => setShowBackDialog(false)} title="Return to Templates?" icon="warning-sign">
         <div style={{ padding: 20 }}>
@@ -1057,7 +1076,9 @@ export default function Workshop() {
                 <WidgetRenderer
                   key={w.id}
                   widget={w}
-                  data={data}
+                  data={dashboardData}
+                  ontologyRid={loaded?.ontologyRid}
+                  filterBar={<RenderFilterBar filter={jobFilter} jobs={loaded?.data.ServiceJob ?? []} onChange={setJobFilter} />}
                   selected={w.id === selectedWidgetId}
                   onSelect={() => setSelectedWidgetId(w.id)}
                   onRemove={() => handleRemoveWidget(w.id)}
