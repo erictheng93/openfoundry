@@ -141,8 +141,8 @@ export async function createServer(
   await app.register(healthRoutes);
   await app.register(v2Routes, {
     prefix: "/api/v2",
-    userStore: userStore as UserStore,
-    groupStore: groupStore as GroupStore,
+    userStore,
+    groupStore,
     auditStore,
   });
 

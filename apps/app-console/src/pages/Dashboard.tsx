@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import {
   Button,
+  Callout,
   Card,
   Elevation,
   HTMLTable,
@@ -20,14 +21,14 @@ import { useApi } from "../hooks/useApi";
 
 interface StatsResponse {
   counts: {
-    ontologies: number;
-    objectTypes: number;
-    objects: number;
+    ontologies: number | null;
+    objectTypes: number | null;
+    objects: number | null;
     users: number;
     groups: number;
-    datasets: number;
-    functions: number;
-    actions: number;
+    datasets: number | null;
+    functions: number | null;
+    actions: number | null;
   };
   recentActivity: Array<{
     timestamp: string;
@@ -52,7 +53,7 @@ interface StatCardDef {
 const STAT_CARDS: StatCardDef[] = [
   { title: "Ontologies", icon: "diagram-tree", countKey: "ontologies", link: "/ontology" },
   { title: "Object Types", icon: "cube", countKey: "objectTypes", link: "/ontology" },
-  { title: "Objects", icon: "th", countKey: "objects", link: "/ontology" },
+  { title: "Objects", icon: "th", countKey: "objects", link: "/objects" },
   { title: "Users", icon: "people", countKey: "users", link: "/admin/users" },
   { title: "Groups", icon: "group-objects", countKey: "groups", link: "/admin/groups" },
   { title: "Datasets", icon: "database", countKey: "datasets", link: "/datasets" },
@@ -83,7 +84,7 @@ function intentForAction(action: string): Intent {
 
 export default function Dashboard() {
   const navigate = useNavigate();
-  const { data, loading, refetch } = useApi<StatsResponse>("/api/v2/admin/stats");
+  const { data, loading, error, refetch } = useApi<StatsResponse>("/api/v2/admin/stats");
 
   const handleRefresh = useCallback(() => {
     refetch();
@@ -98,9 +99,16 @@ export default function Dashboard() {
         title="Dashboard"
         subtitle="Overview of your OpenFoundry platform — ontologies, objects, datasets, and more."
         actions={
-          <Button minimal icon="refresh" text="Refresh" onClick={handleRefresh} />
+          <Button minimal icon="refresh" text="Refresh" onClick={handleRefresh} disabled={loading} />
         }
       />
+
+      {error && (
+        <Callout intent="danger" title="Could not load dashboard stats">
+          {error.message}
+          {data && " Showing the last loaded statistics."}
+        </Callout>
+      )}
 
       {/* ---------- Loading State ---------- */}
       {loading && !data && (
@@ -112,20 +120,23 @@ export default function Dashboard() {
       {/* ---------- Stat Cards Grid ---------- */}
       {counts && (
         <div className="dashboard-grid" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
-          {STAT_CARDS.map((card) => (
-            <Card
-              key={card.title}
-              className="dashboard-card"
-              elevation={Elevation.TWO}
-              interactive
-              onClick={() => navigate(card.link)}
-              aria-label={`${counts[card.countKey]} ${card.title}`}
-            >
-              <Icon icon={card.icon} size={24} style={{ marginBottom: 8, color: "#5c7080" }} />
-              <div className="count" role="status">{counts[card.countKey]}</div>
-              <div style={{ color: "#5c7080", fontSize: "0.9rem" }}>{card.title}</div>
-            </Card>
-          ))}
+          {STAT_CARDS.map((card) => {
+            const count = counts[card.countKey];
+            return (
+              <Card
+                key={card.title}
+                className="dashboard-card"
+                elevation={Elevation.TWO}
+                interactive
+                onClick={() => navigate(card.link)}
+                aria-label={`${card.title}: ${count ?? "count unavailable"}`}
+              >
+                <Icon icon={card.icon} size={24} style={{ marginBottom: 8, color: "#5c7080" }} />
+                <div className="count" role="status">{count ?? "Unavailable"}</div>
+                <div style={{ color: "#5c7080", fontSize: "0.9rem" }}>{card.title}</div>
+              </Card>
+            );
+          })}
         </div>
       )}
 

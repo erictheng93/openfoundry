@@ -113,27 +113,9 @@ export class PgUserStore {
     return rowToStoredUser(rows[0]);
   }
 
-  async listUsers(
-    pageSize = 100,
-    offset = 0,
-  ): Promise<{ items: StoredUser[]; total: number }> {
-    const countResult = await this.pool.query<{ total: number }>({
-      text: "SELECT COUNT(*)::int AS total FROM users",
-      values: [],
-    });
-
-    const q = sql()
-      .select("*")
-      .from("users")
-      .orderBy("created_at", "ASC")
-      .limit(pageSize)
-      .offset(offset);
-
-    const { rows } = await this.pool.query<UserRow>(q.build());
-    return {
-      items: rows.map(rowToStoredUser),
-      total: countResult.rows[0].total,
-    };
+  async listUsers(): Promise<StoredUser[]> {
+    const { rows } = await this.pool.query<UserRow>("SELECT * FROM users ORDER BY rid");
+    return rows.map(rowToStoredUser);
   }
 
   async updateUser(rid: string, input: UpdateUserInput): Promise<StoredUser> {

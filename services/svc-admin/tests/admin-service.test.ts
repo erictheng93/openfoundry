@@ -79,6 +79,42 @@ describe("Health endpoints", () => {
 // -------------------------------------------------------------------------
 
 describe("User CRUD", () => {
+  it.each([{}, { username: "  " }, { username: "fixture", email: "invalid" }])(
+    "rejects invalid user profiles without creating a record",
+    async (payload) => {
+      const response = await app.inject({ method: "POST", url: "/api/v2/admin/users", payload });
+      expect(response.statusCode).toBe(400);
+      expect(userStore.listUsers()).toEqual([]);
+    },
+  );
+
+  it("accepts multiple user profiles without email addresses", async () => {
+    for (const username of ["fixture-a", "fixture-b"]) {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/v2/admin/users",
+        payload: { username },
+      });
+      expect(response.statusCode).toBe(201);
+      expect(response.json()).toMatchObject({ username, email: "" });
+    }
+  });
+
+  it("rejects an invalid profile update and preserves the valid details", async () => {
+    const user = userStore.createUser({
+      username: "fixture",
+      email: "fixture@example.test",
+      displayName: "Fixture",
+    });
+    const response = await app.inject({
+      method: "PUT",
+      url: `/api/v2/admin/users/${user.rid}`,
+      payload: { email: "invalid", displayName: "Changed" },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(userStore.getUser(user.rid)).toMatchObject({ email: "fixture@example.test", displayName: "Fixture" });
+  });
+
   it("POST /api/v2/admin/users creates a user", async () => {
     const res = await app.inject({
       method: "POST",
@@ -322,6 +358,20 @@ describe("Group CRUD", () => {
     expect(body.name).toBe("admins");
     expect(body.rid).toMatch(/^ri\./);
   });
+
+  it.each([{}, { name: "" }, { name: " \t " }])(
+    "rejects a missing or blank group name in %j",
+    async (payload) => {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/v2/admin/groups",
+        payload,
+      });
+      expect(response.statusCode).toBe(400);
+      const list = await app.inject("/api/v2/admin/groups");
+      expect(list.json().data).toEqual([]);
+    },
+  );
 
   it("GET /api/v2/admin/groups lists groups", async () => {
     await app.inject({
@@ -1118,6 +1168,17 @@ describe("Audit log", () => {
     expect(res.json().errorName).toBe("InvalidArgument");
   });
 
+  it.each([
+    "dateFrom=not-a-date",
+    "dateTo=2026-02-30",
+    "dateFrom=2026-09-03&dateTo=2026-09-02",
+    "dateFrom=2026-09-01T12:00:00Z&dateTo=2026-09-01T11:59:59Z",
+  ])("rejects invalid or reversed audit dates (%s)", async (query) => {
+    const res = await app.inject(`/api/v2/admin/audit?${query}`);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().errorName).toBe("InvalidArgument");
+  });
+
   it("returns audit entries as a page", async () => {
     const store = new RecordingAuditStore([auditEntry(1), auditEntry(2)]);
     const auditApp = await createServer({ authorizationStore: authz,
@@ -1272,6 +1333,17 @@ describe("PgAuditStore", () => {
     // Neither the RID nor the name match may be case-sensitive.
     expect(captured.text).toContain("user_rid ILIKE $1");
     expect(captured.text).toContain("username ILIKE $1");
+  });
+
+  it("honors an exact latest timestamp without rounding it up to a day", async () => {
+    const { pool, captured } = fakePool();
+    const store = new PgAuditStore(pool as unknown as pg.Pool);
+    const dateTo = "2026-09-11T12:00:00.123456Z";
+
+    await store.listEntries({ dateTo, offset: 0, limit: 11 });
+
+    expect(captured.text).toContain("timestamp <= $1::timestamptz");
+    expect(captured.values?.[0]).toBe(dateTo);
   });
 
   it("escapes LIKE wildcards in the user filter", async () => {

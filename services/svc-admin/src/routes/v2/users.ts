@@ -1,6 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import type { UserStore, StoredUser } from "../../store/user-store.js";
 import type { GroupStore } from "../../store/group-store.js";
+import type { PgUserStore } from "../../store/pg-user-store.js";
+import type { PgGroupStore } from "../../store/pg-group-store.js";
 import { requirePermission } from "@openfoundry/permissions";
 import { customClient, invalidArgument } from "@openfoundry/errors";
 import { paginateArray } from "./pagination-helpers.js";
@@ -86,9 +88,23 @@ function statusMismatchError(user: StoredUser) {
   }
 }
 
+function profileText(field: string, value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") throw invalidArgument(field, "must be a string");
+  return value.trim();
+}
+
+function profileEmail(value: unknown): string | undefined {
+  const email = profileText("email", value);
+  if (email && !/^[^\s@]+@[^\s@]+$/.test(email)) {
+    throw invalidArgument("email", "must be a valid email address");
+  }
+  return email;
+}
+
 export async function userRoutes(
   app: FastifyInstance,
-  opts: { userStore: UserStore; groupStore: GroupStore },
+  opts: { userStore: UserStore | PgUserStore; groupStore: GroupStore | PgGroupStore },
 ): Promise<void> {
   const { userStore, groupStore } = opts;
 
@@ -98,7 +114,8 @@ export async function userRoutes(
   }>("/admin/users/search", {
     preHandler: requirePermission("admin:manage"),
   }, async (request) => {
-    const results = userStore.searchUsers(request.query.q);
+    if (typeof request.query.q !== "string") throw invalidArgument("q", "must be a string");
+    const results = await userStore.searchUsers(request.query.q);
     return results.map(serializeUser);
   });
 
@@ -111,24 +128,31 @@ export async function userRoutes(
     // `include` narrows the listing to one lifecycle state. Omitting it keeps
     // the endpoint's existing behaviour of listing users in every state.
     const include = parseUserStatus("include", request.query.include);
-    const users = include
-      ? userStore.listUsers().filter((u) => matchesStatus(u, include))
-      : userStore.listUsers();
-    return paginateArray(users.map(serializeUser), request.query);
+    const users = await userStore.listUsers();
+    const visible = include ? users.filter((user) => matchesStatus(user, include)) : users;
+    return paginateArray(visible.map(serializeUser), request.query);
   });
 
   // Create user
   app.post<{
     Body: {
       username: string;
-      email: string;
-      displayName: string;
+      email?: string;
+      displayName?: string;
       attributes?: Record<string, string>;
     };
   }>("/admin/users", {
     preHandler: requirePermission("admin:manage"),
   }, async (request, reply) => {
-    const user = userStore.createUser(request.body);
+    const { username: rawUsername, email, displayName, attributes } = request.body ?? {};
+    const username = profileText("username", rawUsername);
+    if (!username) throw invalidArgument("username", "is required");
+    const user = await userStore.createUser({
+      username,
+      email: profileEmail(email) ?? "",
+      displayName: profileText("displayName", displayName) ?? "",
+      attributes,
+    });
     reply.status(201);
     return serializeUser(user);
   });
@@ -145,7 +169,7 @@ export async function userRoutes(
     // is actually in rather than the user record. Omitting it returns the user
     // either way, which is what this endpoint has always done.
     const status = parseUserStatus("status", request.query.status);
-    const user = userStore.getUser(request.params.userRid);
+    const user = await userStore.getUser(request.params.userRid);
 
     if (status !== undefined && !matchesStatus(user, status)) {
       throw statusMismatchError(user);
@@ -166,7 +190,16 @@ export async function userRoutes(
   }>("/admin/users/:userRid", {
     preHandler: requirePermission("admin:manage"),
   }, async (request) => {
-    const user = userStore.updateUser(request.params.userRid, request.body);
+    const { email, displayName, attributes, status } = request.body ?? {};
+    if (status !== undefined && !["ACTIVE", "INACTIVE", "SUSPENDED"].includes(status)) {
+      throw invalidArgument("status", "must be ACTIVE, INACTIVE or SUSPENDED");
+    }
+    const user = await userStore.updateUser(request.params.userRid, {
+      email: profileEmail(email),
+      displayName: profileText("displayName", displayName),
+      attributes,
+      status,
+    });
     return serializeUser(user);
   });
 
@@ -176,7 +209,7 @@ export async function userRoutes(
   }>("/admin/users/:userRid", {
     preHandler: requirePermission("admin:manage"),
   }, async (request) => {
-    const user = userStore.deleteUser(request.params.userRid);
+    const user = await userStore.deleteUser(request.params.userRid);
     return serializeUser(user);
   });
 
@@ -187,8 +220,8 @@ export async function userRoutes(
     preHandler: requirePermission("admin:manage"),
   }, async (request) => {
     // Verify user exists
-    userStore.getUser(request.params.userRid);
-    const groups = groupStore.getGroupsForUser(request.params.userRid);
+    await userStore.getUser(request.params.userRid);
+    const groups = await groupStore.getGroupsForUser(request.params.userRid);
     return groups.map(serializeGroup);
   });
 }

@@ -75,31 +75,13 @@ export class PgGroupStore {
     return rowToStoredGroup(rows[0], members);
   }
 
-  async listGroups(
-    pageSize = 100,
-    offset = 0,
-  ): Promise<{ items: StoredGroup[]; total: number }> {
-    const countResult = await this.pool.query<{ total: number }>({
-      text: "SELECT COUNT(*)::int AS total FROM groups",
-      values: [],
-    });
-
-    const q = sql()
-      .select("*")
-      .from("groups")
-      .orderBy("created_at", "ASC")
-      .limit(pageSize)
-      .offset(offset);
-
-    const { rows } = await this.pool.query<GroupRow>(q.build());
-
-    const items: StoredGroup[] = [];
-    for (const row of rows) {
-      const members = await this.fetchMembers(row.rid);
-      items.push(rowToStoredGroup(row, members));
-    }
-
-    return { items, total: countResult.rows[0].total };
+  async listGroups(): Promise<StoredGroup[]> {
+    const { rows } = await this.pool.query<GroupRow & { member_rids: string[] }>(
+      `SELECT g.*,
+              ARRAY(SELECT user_rid FROM group_members WHERE group_rid = g.rid) AS member_rids
+       FROM groups g ORDER BY g.rid`,
+    );
+    return rows.map((row) => rowToStoredGroup(row, new Set(row.member_rids)));
   }
 
   async deleteGroup(rid: string): Promise<void> {
@@ -145,10 +127,8 @@ export class PgGroupStore {
   }
 
   async getMembers(groupRid: string): Promise<string[]> {
-    // Verify group exists
-    await this.getGroup(groupRid);
-    const members = await this.fetchMembers(groupRid);
-    return Array.from(members);
+    const group = await this.getGroup(groupRid);
+    return Array.from(group.members);
   }
 
   async getGroupsForUser(userRid: string): Promise<StoredGroup[]> {
@@ -170,7 +150,7 @@ export class PgGroupStore {
 
   private async fetchMembers(groupRid: string): Promise<Set<string>> {
     const { rows } = await this.pool.query<{ user_rid: string }>({
-      text: `SELECT user_rid FROM group_members WHERE group_rid = $1`,
+      text: `SELECT user_rid FROM group_members WHERE group_rid = $1 ORDER BY user_rid`,
       values: [groupRid],
     });
     return new Set(rows.map((r) => r.user_rid));

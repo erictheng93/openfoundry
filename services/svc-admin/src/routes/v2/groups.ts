@@ -1,6 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import type { GroupStore, StoredGroup } from "../../store/group-store.js";
 import type { UserStore } from "../../store/user-store.js";
+import type { PgUserStore } from "../../store/pg-user-store.js";
+import type { PgGroupStore } from "../../store/pg-group-store.js";
 import { notFound } from "@openfoundry/errors";
 import { requirePermission } from "@openfoundry/permissions";
 import { paginateArray } from "./pagination-helpers.js";
@@ -34,7 +36,7 @@ const principalIdsBody = {
 
 export async function groupRoutes(
   app: FastifyInstance,
-  opts: { groupStore: GroupStore; userStore: UserStore },
+  opts: { groupStore: GroupStore | PgGroupStore; userStore: UserStore | PgUserStore },
 ): Promise<void> {
   const { groupStore, userStore } = opts;
 
@@ -44,8 +46,8 @@ export async function groupRoutes(
   }>("/admin/groups", {
     preHandler: requirePermission("admin:manage"),
   }, async (request) => {
-    const all = groupStore.listGroups().map(serializeGroup);
-    return paginateArray(all, request.query);
+    const groups = await groupStore.listGroups();
+    return paginateArray(groups.map(serializeGroup), request.query);
   });
 
   // Create group
@@ -53,8 +55,18 @@ export async function groupRoutes(
     Body: { name: string; description?: string };
   }>("/admin/groups", {
     preHandler: requirePermission("admin:manage"),
+    schema: {
+      body: {
+        type: "object",
+        required: ["name"],
+        properties: {
+          name: { type: "string", pattern: "\\S" },
+          description: { type: "string" },
+        },
+      },
+    },
   }, async (request, reply) => {
-    const group = groupStore.createGroup(request.body);
+    const group = await groupStore.createGroup(request.body);
     reply.status(201);
     return serializeGroup(group);
   });
@@ -65,7 +77,7 @@ export async function groupRoutes(
   }>("/admin/groups/:groupRid", {
     preHandler: requirePermission("admin:manage"),
   }, async (request) => {
-    const group = groupStore.getGroup(request.params.groupRid);
+    const group = await groupStore.getGroup(request.params.groupRid);
     return serializeGroup(group);
   });
 
@@ -75,7 +87,7 @@ export async function groupRoutes(
   }>("/admin/groups/:groupRid", {
     preHandler: requirePermission("admin:manage"),
   }, async (request, reply) => {
-    groupStore.deleteGroup(request.params.groupRid);
+    await groupStore.deleteGroup(request.params.groupRid);
     reply.status(204);
     return;
   });
@@ -88,8 +100,8 @@ export async function groupRoutes(
     preHandler: requirePermission("admin:manage"),
   }, async (request, reply) => {
     // Verify user exists
-    userStore.getUser(request.body.userRid);
-    groupStore.addMember(request.params.groupRid, request.body.userRid);
+    await userStore.getUser(request.body.userRid);
+    await groupStore.addMember(request.params.groupRid, request.body.userRid);
     reply.status(201);
     return { groupRid: request.params.groupRid, userRid: request.body.userRid };
   });
@@ -100,7 +112,7 @@ export async function groupRoutes(
   }>("/admin/groups/:groupRid/members/:userRid", {
     preHandler: requirePermission("admin:manage"),
   }, async (request, reply) => {
-    groupStore.removeMember(request.params.groupRid, request.params.userRid);
+    await groupStore.removeMember(request.params.groupRid, request.params.userRid);
     reply.status(204);
     return;
   });

@@ -66,7 +66,7 @@ export class UserStore {
     }
     // Check for duplicate email
     for (const u of this.users.values()) {
-      if (u.email === input.email) {
+      if (input.email && u.email === input.email) {
         throw conflict("User", `email "${input.email}" already exists`);
       }
     }
@@ -116,7 +116,7 @@ export class UserStore {
     if (input.email !== undefined) {
       // Check for duplicate email
       for (const u of this.users.values()) {
-        if (u.rid !== rid && u.email === input.email) {
+        if (input.email && u.rid !== rid && u.email === input.email) {
           throw conflict("User", `email "${input.email}" already exists`);
         }
       }

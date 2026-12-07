@@ -15,12 +15,9 @@ import {
 } from "@blueprintjs/core";
 import PageHeader from "../components/PageHeader";
 import DataTable, { type ColumnDef } from "../components/DataTable";
+import PaginationControls from "../components/PaginationControls";
 import { useApi } from "../hooks/useApi";
 import { apiErrorMessage } from "../lib/apiError";
-import {
-  MEMBERS_PAGE_SIZE,
-  describeMemberTruncation,
-} from "../lib/groupMembers";
 import { API_BASE_URL } from "../config";
 
 interface Group {
@@ -29,23 +26,26 @@ interface Group {
   description?: string;
 }
 
-interface GroupListResponse {
-  data: Group[];
-}
-
 interface GroupMember {
   principalId: string;
   principalType: string;
 }
 
-interface GroupMemberListResponse {
-  data: GroupMember[];
+interface ListResponse<T> {
+  data: T[];
   nextPageToken?: string;
 }
 
+function pagePath(path: string, pageToken?: string) {
+  const query = new URLSearchParams({ pageSize: "50" });
+  if (pageToken) query.set("pageToken", pageToken);
+  return `${path}?${query}`;
+}
+
 export default function GroupManagement() {
-  const { data, loading, error, refetch } = useApi<GroupListResponse>(
-    "/api/v2/admin/groups",
+  const [groupPages, setGroupPages] = useState<string[]>([]);
+  const { data, loading, error, refetch } = useApi<ListResponse<Group>>(
+    pagePath("/api/v2/admin/groups", groupPages.at(-1)),
   );
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -56,27 +56,27 @@ export default function GroupManagement() {
 
   // Member management
   const [membersGroupId, setMembersGroupId] = useState<string | null>(null);
+  const [memberPages, setMemberPages] = useState<string[]>([]);
+  const groupMembersPath = membersGroupId
+    ? `/api/v2/admin/groups/${encodeURIComponent(membersGroupId)}/groupMembers`
+    : "";
   const {
     data: membersData,
     loading: membersLoading,
     error: membersError,
     refetch: refetchMembers,
   } =
-    useApi<GroupMemberListResponse>(
-      membersGroupId
-        ? `/api/v2/admin/groups/${membersGroupId}/groupMembers` +
-          `?pageSize=${MEMBERS_PAGE_SIZE}`
-        : "",
+    useApi<ListResponse<GroupMember>>(
+      groupMembersPath ? pagePath(groupMembersPath, memberPages.at(-1)) : "",
     );
   const [addMemberId, setAddMemberId] = useState("");
   const [memberError, setMemberError] = useState<string | null>(null);
+  const [updatingMember, setUpdatingMember] = useState(false);
 
   const groups = data?.data ?? [];
   const members = membersData?.data ?? [];
-  const membersTruncated = describeMemberTruncation(
-    members.length,
-    membersData?.nextPageToken,
-  );
+  const nextGroupPage = data?.nextPageToken;
+  const nextMemberPage = membersData?.nextPageToken;
 
   const columns: ColumnDef<Group>[] = [
     { key: "name", header: "Name", sortable: true, render: (r) => r.name },
@@ -93,6 +93,7 @@ export default function GroupManagement() {
           onClick={() => {
             setMemberError(null);
             setAddMemberId("");
+            setMemberPages([]);
             setMembersGroupId(r.id);
           }}
         />
@@ -101,17 +102,22 @@ export default function GroupManagement() {
   ];
 
   const closeCreate = useCallback(() => {
+    if (creating) return;
     setCreateOpen(false);
     setCreateError(null);
-  }, []);
+    setNewName("");
+    setNewDesc("");
+  }, [creating]);
 
   const closeMembers = useCallback(() => {
+    if (updatingMember) return;
     setMembersGroupId(null);
     setMemberError(null);
     setAddMemberId("");
-  }, []);
+  }, [updatingMember]);
 
   const handleCreate = useCallback(async () => {
+    if (!newName.trim() || creating) return;
     setCreating(true);
     setCreateError(null);
     try {
@@ -119,8 +125,8 @@ export default function GroupManagement() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: newName,
-          description: newDesc || undefined,
+          name: newName.trim(),
+          description: newDesc.trim() || undefined,
         }),
       });
       if (!res.ok) {
@@ -130,24 +136,26 @@ export default function GroupManagement() {
       setCreateOpen(false);
       setNewName("");
       setNewDesc("");
-      refetch();
+      if (groupPages.length > 0) setGroupPages([]);
+      else refetch();
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : String(err));
     } finally {
       setCreating(false);
     }
-  }, [newName, newDesc, refetch]);
+  }, [newName, newDesc, creating, groupPages.length, refetch]);
 
   const handleAddMember = useCallback(async () => {
-    if (!membersGroupId || !addMemberId) return;
+    if (!groupMembersPath || !addMemberId.trim() || updatingMember) return;
+    setUpdatingMember(true);
     setMemberError(null);
     try {
       const res = await fetch(
-        `${API_BASE_URL}/api/v2/admin/groups/${membersGroupId}/groupMembers/add`,
+        `${API_BASE_URL}${groupMembersPath}/add`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ principalIds: [addMemberId] }),
+          body: JSON.stringify({ principalIds: [addMemberId.trim()] }),
         },
       );
       if (!res.ok) {
@@ -158,16 +166,19 @@ export default function GroupManagement() {
       refetchMembers();
     } catch (err) {
       setMemberError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUpdatingMember(false);
     }
-  }, [membersGroupId, addMemberId, refetchMembers]);
+  }, [groupMembersPath, addMemberId, updatingMember, refetchMembers]);
 
   const handleRemoveMember = useCallback(
     async (principalId: string) => {
-      if (!membersGroupId) return;
+      if (!groupMembersPath || updatingMember) return;
+      setUpdatingMember(true);
       setMemberError(null);
       try {
         const res = await fetch(
-          `${API_BASE_URL}/api/v2/admin/groups/${membersGroupId}/groupMembers/remove`,
+          `${API_BASE_URL}${groupMembersPath}/remove`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -178,12 +189,18 @@ export default function GroupManagement() {
           setMemberError(await apiErrorMessage(res));
           return;
         }
-        refetchMembers();
+        if (memberPages.length > 0 && members.length === 1) {
+          setMemberPages((pages) => pages.slice(0, -1));
+        } else {
+          refetchMembers();
+        }
       } catch (err) {
         setMemberError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setUpdatingMember(false);
       }
     },
-    [membersGroupId, refetchMembers],
+    [groupMembersPath, updatingMember, memberPages.length, members.length, refetchMembers],
   );
 
   return (
@@ -207,7 +224,8 @@ export default function GroupManagement() {
         <Spinner size={40} />
       ) : error ? (
         <Callout intent={Intent.DANGER} icon="error" title="Could not load groups">
-          {error.message}
+          <p>{error.message}</p>
+          <Button text="Retry" onClick={refetch} />
         </Callout>
       ) : (
         <DataTable
@@ -215,6 +233,16 @@ export default function GroupManagement() {
           rows={groups}
           rowKey={(r) => r.id}
           emptyMessage="No groups found"
+        />
+      )}
+      {(groupPages.length > 0 || nextGroupPage) && (
+        <PaginationControls
+          hasPrevious={!loading && groupPages.length > 0}
+          hasNext={!loading && !error && !!nextGroupPage}
+          onPrevious={() => setGroupPages((pages) => pages.slice(0, -1))}
+          onNext={() => {
+            if (nextGroupPage) setGroupPages((pages) => [...pages, nextGroupPage]);
+          }}
         />
       )}
 
@@ -252,12 +280,12 @@ export default function GroupManagement() {
         <DialogFooter
           actions={
             <>
-              <Button text="Cancel" onClick={closeCreate} />
+              <Button text="Cancel" disabled={creating} onClick={closeCreate} />
               <Button
                 intent={Intent.PRIMARY}
                 text="Create"
                 loading={creating}
-                disabled={!newName}
+                disabled={!newName.trim()}
                 onClick={handleCreate}
               />
             </>
@@ -287,21 +315,12 @@ export default function GroupManagement() {
             <Spinner size={30} />
           ) : membersError ? (
             <Callout intent={Intent.DANGER} icon="error" title="Could not load members">
-              {membersError.message}
+              <p>{membersError.message}</p>
+              <Button text="Retry" onClick={refetchMembers} />
             </Callout>
           ) : members.length === 0 ? (
             <NonIdealState icon="people" title="No members" />
           ) : (
-            <>
-              {membersTruncated && (
-                <Callout
-                  intent={Intent.WARNING}
-                  icon="warning-sign"
-                  style={{ marginBottom: 12 }}
-                >
-                  {membersTruncated}
-                </Callout>
-              )}
             <HTMLTable bordered compact striped style={{ width: "100%" }}>
               <thead>
                 <tr>
@@ -320,8 +339,10 @@ export default function GroupManagement() {
                     <td>
                       <Button
                         minimal
+                        aria-label={`Remove ${m.principalId}`}
                         icon="cross"
                         intent={Intent.DANGER}
+                        disabled={updatingMember}
                         onClick={() => handleRemoveMember(m.principalId)}
                       />
                     </td>
@@ -329,11 +350,21 @@ export default function GroupManagement() {
                 ))}
               </tbody>
             </HTMLTable>
-            </>
+          )}
+          {(memberPages.length > 0 || nextMemberPage) && (
+            <PaginationControls
+              hasPrevious={!membersLoading && !updatingMember && memberPages.length > 0}
+              hasNext={!membersLoading && !membersError && !updatingMember && !!nextMemberPage}
+              onPrevious={() => setMemberPages((pages) => pages.slice(0, -1))}
+              onNext={() => {
+                if (nextMemberPage) setMemberPages((pages) => [...pages, nextMemberPage]);
+              }}
+            />
           )}
 
           <div className="toolbar" style={{ marginTop: 12 }}>
             <InputGroup
+              aria-label="Principal ID to add"
               placeholder="Principal ID to add"
               value={addMemberId}
               onChange={(e) => setAddMemberId(e.target.value)}
@@ -343,14 +374,14 @@ export default function GroupManagement() {
               icon="add"
               intent={Intent.PRIMARY}
               text="Add"
-              disabled={!addMemberId}
+              disabled={!addMemberId.trim() || updatingMember}
               onClick={handleAddMember}
             />
           </div>
         </DialogBody>
         <DialogFooter
           actions={
-            <Button text="Close" onClick={closeMembers} />
+            <Button text="Close" disabled={updatingMember} onClick={closeMembers} />
           }
         />
       </Dialog>

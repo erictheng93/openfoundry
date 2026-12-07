@@ -86,16 +86,19 @@ export class PgAuditStore implements AuditStore {
 
     if (query.dateFrom) {
       values.push(query.dateFrom);
-      conditions.push(`timestamp >= $${values.length}::timestamptz`);
+      const bound = `$${values.length}`;
+      conditions.push(query.dateFrom.length === 10
+        ? `timestamp >= (${bound}::date::timestamp AT TIME ZONE 'UTC')`
+        : `timestamp >= ${bound}::timestamptz`);
     }
 
     if (query.dateTo) {
       values.push(query.dateTo);
-      // `dateTo` arrives as a calendar day (YYYY-MM-DD) from the console's
-      // date picker, and the user means "through the end of that day".
-      conditions.push(
-        `timestamp < ($${values.length}::date + INTERVAL '1 day')`,
-      );
+      const bound = `$${values.length}`;
+      // Include the entire UTC calendar day or stop at the exact timestamp.
+      conditions.push(query.dateTo.length === 10
+        ? `timestamp < ((${bound}::date + INTERVAL '1 day') AT TIME ZONE 'UTC')`
+        : `timestamp <= ${bound}::timestamptz`);
     }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";

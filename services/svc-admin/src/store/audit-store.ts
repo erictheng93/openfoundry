@@ -19,9 +19,9 @@ export interface AuditQuery {
   action?: string;
   /** Match the acting principal (`user_rid`). */
   user?: string;
-  /** Inclusive lower bound on `timestamp`, ISO-8601 or `YYYY-MM-DD`. */
+  /** Inclusive lower timestamp or first instant of a UTC calendar day. */
   dateFrom?: string;
-  /** Inclusive upper bound on `timestamp`, ISO-8601 or `YYYY-MM-DD`. */
+  /** Inclusive upper timestamp or last UTC calendar day to include. */
   dateTo?: string;
   /** Zero-based offset into the (timestamp-descending) result set. */
   offset: number;

@@ -1,6 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import type { UserStore } from "../../store/user-store.js";
 import type { GroupStore } from "../../store/group-store.js";
+import type { PgUserStore } from "../../store/pg-user-store.js";
+import type { PgGroupStore } from "../../store/pg-group-store.js";
 import type { AuditStore } from "../../store/audit-store.js";
 import { userRoutes } from "./users.js";
 import { groupRoutes } from "./groups.js";
@@ -11,8 +13,8 @@ import { auditRoutes } from "./audit.js";
 export async function v2Routes(
   app: FastifyInstance,
   opts: {
-    userStore: UserStore;
-    groupStore: GroupStore;
+    userStore: UserStore | PgUserStore;
+    groupStore: GroupStore | PgGroupStore;
     auditStore: AuditStore;
   },
 ): Promise<void> {
