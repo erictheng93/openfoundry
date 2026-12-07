@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { validateDag, PipelineExecutor, topologicalSort } from "@openfoundry/pipeline";
 import type { PipelineStep, PipelineStatus, PipelineSchedule } from "@openfoundry/pipeline";
 import type { CreatePipelineInput, UpdatePipelineInput } from "../../store/pipeline-store.js";
+import type { PgPipelineStore } from "../../store/pg-pipeline-store.js";
 import type { PipelineStore } from "../../store/pipeline-store.js";
 import {
   filterDiscoverable,
@@ -363,7 +364,7 @@ function executeStepLocal(step: PipelineStep, data: Row[]): Row[] {
 
 export async function pipelineRoutes(
   app: FastifyInstance,
-  opts: { pipelineStore: PipelineStore },
+  opts: { pipelineStore: PipelineStore | PgPipelineStore },
 ): Promise<void> {
   const { pipelineStore } = opts;
 
@@ -408,7 +409,7 @@ export async function pipelineRoutes(
       steps: request.body.steps as PipelineStep[],
       schedule: request.body.schedule as PipelineSchedule | undefined,
     };
-    const pipeline = pipelineStore.createPipeline(input);
+    const pipeline = await pipelineStore.createPipeline(input);
     await grantCreatorOwner(request, pipeline.rid);
     reply.status(201);
     return serializePipeline(pipeline);
@@ -420,7 +421,7 @@ export async function pipelineRoutes(
   }>("/pipelines/:pipelineRid", {
     preHandler: requirePermission("datasets:read"),
   }, async (request) => {
-    const pipeline = pipelineStore.getPipeline(request.params.pipelineRid);
+    const pipeline = await pipelineStore.getPipeline(request.params.pipelineRid);
     return serializePipeline(pipeline);
   });
 
@@ -452,7 +453,7 @@ export async function pipelineRoutes(
       schedule: request.body.schedule as PipelineSchedule | undefined,
       status: request.body.status as PipelineStatus | undefined,
     };
-    const pipeline = pipelineStore.updatePipeline(
+    const pipeline = await pipelineStore.updatePipeline(
       request.params.pipelineRid,
       input,
     );
@@ -465,7 +466,7 @@ export async function pipelineRoutes(
   }>("/pipelines/:pipelineRid", {
     preHandler: requirePermission("datasets:delete"),
   }, async (request, reply) => {
-    pipelineStore.deletePipeline(request.params.pipelineRid);
+    await pipelineStore.deletePipeline(request.params.pipelineRid);
     reply.status(204);
     return;
   });
@@ -481,10 +482,10 @@ export async function pipelineRoutes(
   }>("/pipelines/:pipelineRid/runs", {
     preHandler: requirePermission("datasets:write"),
   }, async (request, reply) => {
-    const pipeline = pipelineStore.getPipeline(request.params.pipelineRid);
+    const pipeline = await pipelineStore.getPipeline(request.params.pipelineRid);
 
     // Create a run record
-    let run = pipelineStore.createRun({
+    let run = await pipelineStore.createRun({
       pipelineRid: pipeline.rid,
       status: "RUNNING",
     });
@@ -495,7 +496,7 @@ export async function pipelineRoutes(
     const result = executor.execute(pipeline, inputData);
 
     // Update the run with results
-    run = pipelineStore.updateRunStatus(
+    run = await pipelineStore.updateRunStatus(
       run.rid,
       result.status,
       result.stepResults,
@@ -517,7 +518,7 @@ export async function pipelineRoutes(
     preHandler: requirePermission("datasets:write"),
   }, async (request, reply) => {
     const startTime = performance.now();
-    const pipeline = pipelineStore.getPipeline(request.params.pipelineRid);
+    const pipeline = await pipelineStore.getPipeline(request.params.pipelineRid);
 
     // 1. Determine the source object type from pipeline metadata.
     //    Convention: first inputDataset is the objectType name.
@@ -541,7 +542,7 @@ export async function pipelineRoutes(
       if (err instanceof OpenFoundryApiError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       // Record a failed run
-      const failedRun = pipelineStore.createRun({
+      const failedRun = await pipelineStore.createRun({
         pipelineRid: pipeline.rid,
         status: "FAILED",
         rowsProcessed: 0,
@@ -561,7 +562,7 @@ export async function pipelineRoutes(
     const result = executor.execute(pipeline, sourceRows);
 
     // 4. Record the run in the store
-    const run = pipelineStore.createRun({
+    const run = await pipelineStore.createRun({
       pipelineRid: pipeline.rid,
       status: result.status,
       stepResults: result.stepResults,
@@ -629,10 +630,8 @@ export async function pipelineRoutes(
   }>("/pipelines/:pipelineRid/runs", {
     preHandler: requirePermission("datasets:read"),
   }, async (request) => {
-    const all = pipelineStore
-      .listRuns(request.params.pipelineRid)
-      .map(serializeRun);
-    return paginateArray(all, request.query);
+    const runs = await pipelineStore.listRuns(request.params.pipelineRid);
+    return paginateArray(runs.map(serializeRun), request.query);
   });
 
   // Get run details
@@ -641,7 +640,7 @@ export async function pipelineRoutes(
   }>("/pipelines/:pipelineRid/runs/:runRid", {
     preHandler: requirePermission("datasets:read"),
   }, async (request) => {
-    const run = pipelineStore.getRun(
+    const run = await pipelineStore.getRun(
       request.params.pipelineRid,
       request.params.runRid,
     );

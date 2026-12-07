@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   ButtonGroup,
@@ -19,6 +19,7 @@ import {
 import PageHeader from "../components/PageHeader";
 import PaginationControls from "../components/PaginationControls";
 import { useApi } from "../hooks/useApi";
+import { apiErrorMessage } from "../lib/apiError";
 import {
   fetchOutgoingLinkTypes,
   type LinkTypeDef,
@@ -52,13 +53,14 @@ interface LoadObjectsResponse {
   nextPageToken?: string;
 }
 
-interface AggregationGroup {
-  group: Record<string, unknown>;
-  metrics: Record<string, number>;
+interface AggregationMetric {
+  type: string;
+  property?: string;
+  value: number | null;
 }
 
 interface AggregateResponse {
-  data: AggregationGroup[];
+  data: AggregationMetric[];
 }
 
 interface FilterRule {
@@ -70,6 +72,11 @@ interface FilterRule {
 interface LinkedObjectsResponse {
   data: OntologyObject[];
 }
+
+type LinkedObjectsState =
+  | { status: "loading" }
+  | { status: "loaded"; objects: OntologyObject[] }
+  | { status: "error"; message: string };
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -165,16 +172,18 @@ export default function ObjectExplorer() {
   const [totalCount, setTotalCount] = useState(0);
   const [nextPageToken, setNextPageToken] = useState<string | undefined>();
   const [loading, setLoading] = useState(false);
-  const [aggData, setAggData] = useState<AggregationGroup[] | null>(null);
+  const [objectsError, setObjectsError] = useState<string | null>(null);
+  const [refreshCount, setRefreshCount] = useState(0);
+  const [aggData, setAggData] = useState<AggregationMetric[]>([]);
   const [objectTypeCounts, setObjectTypeCounts] = useState<Record<string, number>>({});
 
   // -- Selected object detail view ------------------------------------------
   const [selectedObject, setSelectedObject] = useState<OntologyObject | null>(null);
   const [linkTypes, setLinkTypes] = useState<LinkTypeDef[]>([]);
-  const [linkedObjectsMap, setLinkedObjectsMap] = useState<Record<string, OntologyObject[]>>({});
+  const [linkedObjects, setLinkedObjects] = useState<Record<string, LinkedObjectsState>>({});
+  const linkedRequests = useRef(new Map<string, AbortController>());
   const [linkTypesLoading, setLinkTypesLoading] = useState(false);
   const [linkTypesError, setLinkTypesError] = useState<string | null>(null);
-  const [linkedObjectsLoading, setLinkedObjectsLoading] = useState<Record<string, boolean>>({});
 
   // -- Column sorting (client-side click on header) -------------------------
   const [tableSortCol, setTableSortCol] = useState<string | null>(null);
@@ -223,47 +232,13 @@ export default function ObjectExplorer() {
     () =>
       selectedObjectTypeDef
         ? Object.entries(selectedObjectTypeDef.properties)
-            .filter(
-              ([, def]) =>
-                def.type === "INTEGER" ||
-                def.type === "DOUBLE" ||
-                def.type === "FLOAT" ||
-                def.type === "LONG",
-            )
+            .filter(([, def]) => ["INTEGER", "DOUBLE", "FLOAT", "LONG"].includes(def.type.toUpperCase()))
             .map(([key]) => key)
         : [],
     [selectedObjectTypeDef],
   );
 
-  const integerFields = useMemo(
-    () =>
-      selectedObjectTypeDef
-        ? new Set(
-            Object.entries(selectedObjectTypeDef.properties)
-              .filter(([, def]) => def.type === "INTEGER" || def.type === "LONG")
-              .map(([key]) => key),
-          )
-        : new Set<string>(),
-    [selectedObjectTypeDef],
-  );
-
-  const numericFieldSet = useMemo(
-    () =>
-      selectedObjectTypeDef
-        ? new Set(
-            Object.entries(selectedObjectTypeDef.properties)
-              .filter(
-                ([, def]) =>
-                  def.type === "INTEGER" ||
-                  def.type === "DOUBLE" ||
-                  def.type === "FLOAT" ||
-                  def.type === "LONG",
-              )
-              .map(([key]) => key),
-          )
-        : new Set<string>(),
-    [selectedObjectTypeDef],
-  );
+  const numericFieldSet = useMemo(() => new Set(numericFields), [numericFields]);
 
   // -- Fetch object counts for each type ------------------------------------
   useEffect(() => {
@@ -292,7 +267,7 @@ export default function ObjectExplorer() {
           );
           if (res.ok) {
             const data = (await res.json()) as AggregateResponse;
-            const count = data.data?.[0]?.metrics?.count;
+            const count = data.data.find((metric) => metric.type === "COUNT")?.value;
             if (typeof count === "number") {
               counts[ot.apiName] = count;
             }
@@ -315,9 +290,10 @@ export default function ObjectExplorer() {
   }, [ontologyRid, objectTypes]);
 
   // -- Fetch objects -------------------------------------------------------
-  const fetchObjects = useCallback(async () => {
+  const fetchObjects = useCallback(async (signal: AbortSignal) => {
     if (!ontologyRid || !objectType) return;
     setLoading(true);
+    setObjectsError(null);
 
     try {
       const objectSetDef: Record<string, unknown> = {
@@ -362,11 +338,13 @@ export default function ObjectExplorer() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(requestBody),
+        signal,
       });
 
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(await apiErrorMessage(res));
 
       const data = (await res.json()) as LoadObjectsResponse;
+      if (signal.aborted) return;
       // Normalize: ensure every object has a properties object (never null/undefined)
       const normalized = (data.data ?? []).map((obj) => ({
         ...obj,
@@ -376,10 +354,13 @@ export default function ObjectExplorer() {
       setTotalCount(data.totalCount);
       setNextPageToken(data.nextPageToken);
     } catch (err) {
-      console.error("Failed to fetch objects:", err);
+      if (signal.aborted) return;
+      setObjectsError(err instanceof Error ? err.message : String(err));
       setObjects([]);
+      setTotalCount(0);
+      setNextPageToken(undefined);
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, [
     ontologyRid,
@@ -393,17 +374,20 @@ export default function ObjectExplorer() {
   ]);
 
   useEffect(() => {
-    void fetchObjects();
-  }, [fetchObjects]);
+    const controller = new AbortController();
+    void fetchObjects(controller.signal);
+    return () => controller.abort();
+  }, [fetchObjects, refreshCount]);
+
+  const refreshObjects = () => setRefreshCount((count) => count + 1);
 
   // -- Fetch aggregations --------------------------------------------------
-  const fetchAggregations = useCallback(async () => {
-    if (!ontologyRid || !objectType || numericFields.length === 0) {
-      setAggData(null);
-      return;
-    }
+  useEffect(() => {
+    setAggData([]);
+    if (!ontologyRid || !objectType || numericFields.length === 0) return;
 
-    try {
+    const controller = new AbortController();
+    const fetchAggregations = async () => {
       const aggregation = [
         { type: "count", name: "count" },
         ...numericFields.slice(0, 3).flatMap((f) => [
@@ -417,6 +401,7 @@ export default function ObjectExplorer() {
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
           body: JSON.stringify({
             objectSet: { type: "base", objectType },
             aggregation,
@@ -426,15 +411,13 @@ export default function ObjectExplorer() {
 
       if (!res.ok) return;
       const data = (await res.json()) as AggregateResponse;
-      setAggData(data.data);
-    } catch {
+      if (!controller.signal.aborted) setAggData(data.data);
+    };
+    void fetchAggregations().catch(() => {
       // Aggregation is best-effort
-    }
+    });
+    return () => controller.abort();
   }, [ontologyRid, objectType, numericFields]);
-
-  useEffect(() => {
-    void fetchAggregations();
-  }, [fetchAggregations]);
 
   // -- Fetch link types when an object is selected --------------------------
   useEffect(() => {
@@ -442,7 +425,7 @@ export default function ObjectExplorer() {
 
     if (!selectedObject || !ontologyRid) {
       setLinkTypes([]);
-      setLinkedObjectsMap({});
+      setLinkedObjects({});
       return;
     }
 
@@ -453,7 +436,7 @@ export default function ObjectExplorer() {
       const result = await fetchOutgoingLinkTypes(
         ontologyRid,
         selectedObject!.objectType,
-        localStorage.getItem("token"),
+        null,
       );
       if (cancelled) return;
       if (result.ok) {
@@ -466,32 +449,46 @@ export default function ObjectExplorer() {
     }
 
     void fetchLinkTypes();
-    return () => { cancelled = true; };
+    const requests = linkedRequests.current;
+    return () => {
+      cancelled = true;
+      for (const controller of requests.values()) controller.abort();
+      requests.clear();
+    };
   }, [selectedObject, ontologyRid]);
 
   const fetchLinkedObjects = useCallback(
     async (linkTypeApiName: string) => {
       if (!selectedObject || !ontologyRid) return;
 
-      setLinkedObjectsLoading((prev) => ({ ...prev, [linkTypeApiName]: true }));
+      const requests = linkedRequests.current;
+      requests.get(linkTypeApiName)?.abort();
+      const controller = new AbortController();
+      requests.set(linkTypeApiName, controller);
+      const { signal } = controller;
+      setLinkedObjects((prev) => ({ ...prev, [linkTypeApiName]: { status: "loading" } }));
 
       try {
         const pk = encodeURIComponent(selectedObject.primaryKey);
         const res = await fetch(
-          `${API_BASE_URL}/api/v2/ontologies/${ontologyRid}/objects/${selectedObject.objectType}/${pk}/links/${linkTypeApiName}`,
-          {
-            headers: {
-              Authorization: `Bearer ${localStorage.getItem("token")}`,
-            },
-          },
+          `${API_BASE_URL}/api/v2/ontologies/${encodeURIComponent(ontologyRid)}/objects/${encodeURIComponent(selectedObject.objectType)}/${pk}/links/${encodeURIComponent(linkTypeApiName)}`,
+          { signal },
         );
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) throw new Error(await apiErrorMessage(res));
         const data = (await res.json()) as LinkedObjectsResponse;
-        setLinkedObjectsMap((prev) => ({ ...prev, [linkTypeApiName]: data.data ?? [] }));
-      } catch {
-        setLinkedObjectsMap((prev) => ({ ...prev, [linkTypeApiName]: [] }));
+        if (signal.aborted) return;
+        setLinkedObjects((prev) => ({
+          ...prev,
+          [linkTypeApiName]: { status: "loaded", objects: data.data },
+        }));
+      } catch (err) {
+        if (signal.aborted) return;
+        setLinkedObjects((prev) => ({
+          ...prev,
+          [linkTypeApiName]: { status: "error", message: err instanceof Error ? err.message : String(err) },
+        }));
       } finally {
-        setLinkedObjectsLoading((prev) => ({ ...prev, [linkTypeApiName]: false }));
+        if (!signal.aborted) requests.delete(linkTypeApiName);
       }
     },
     [selectedObject, ontologyRid],
@@ -499,24 +496,20 @@ export default function ObjectExplorer() {
 
   // Auto-fetch linked objects for each link type once they're loaded
   useEffect(() => {
-    if (linkTypes.length === 0 || !selectedObject) return;
     for (const lt of linkTypes) {
-      if (!(lt.apiName in linkedObjectsMap)) {
-        void fetchLinkedObjects(lt.apiName);
-      }
+      void fetchLinkedObjects(lt.apiName);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linkTypes, selectedObject]);
+  }, [linkTypes, fetchLinkedObjects]);
 
   const handleSelectObject = useCallback((obj: OntologyObject) => {
     setSelectedObject(obj);
-    setLinkedObjectsMap({});
+    setLinkedObjects({});
     setLinkTypes([]);
   }, []);
 
   const handleBackToTable = useCallback(() => {
     setSelectedObject(null);
-    setLinkedObjectsMap({});
+    setLinkedObjects({});
     setLinkTypes([]);
   }, []);
 
@@ -645,13 +638,13 @@ export default function ObjectExplorer() {
       }
 
       // Integer / numeric fields: format with Indonesian locale
-      if (integerFields.has(key) || numericFieldSet.has(key)) {
+      if (numericFieldSet.has(key)) {
         return formatInteger(value);
       }
 
       return String(value);
     },
-    [integerFields, numericFieldSet],
+    [numericFieldSet],
   );
 
   // -- Render --------------------------------------------------------------
@@ -668,7 +661,7 @@ export default function ObjectExplorer() {
               disabled={objects.length === 0}
               onClick={handleExport}
             />
-            <Button icon="refresh" text="Refresh" onClick={fetchObjects} />
+            <Button icon="refresh" text="Refresh" onClick={refreshObjects} />
           </ButtonGroup>
         }
       />
@@ -686,7 +679,7 @@ export default function ObjectExplorer() {
               setClientFilter("");
               setTableSortCol(null);
               setSelectedObject(null);
-              setLinkedObjectsMap({});
+              setLinkedObjects({});
               setLinkTypes([]);
             }}
           >
@@ -760,7 +753,7 @@ export default function ObjectExplorer() {
                 setTableSortCol(null);
                 setSortField("");
                 setSelectedObject(null);
-                setLinkedObjectsMap({});
+                setLinkedObjects({});
                 setLinkTypes([]);
               }}
               renderActiveTabPanelOnly
@@ -845,7 +838,7 @@ export default function ObjectExplorer() {
                               <span style={{ color: "#999", fontStyle: "italic" }}>null</span>
                             ) : isStatusField(key) && renderStatusTag(value) ? (
                               renderStatusTag(value)
-                            ) : integerFields.has(key) || numericFieldSet.has(key) ? (
+                            ) : numericFieldSet.has(key) ? (
                               formatInteger(value)
                             ) : (
                               String(value)
@@ -878,26 +871,29 @@ export default function ObjectExplorer() {
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
                       {linkTypes.map((lt) => {
-                        const linked = linkedObjectsMap[lt.apiName];
-                        const isLoading = linkedObjectsLoading[lt.apiName];
+                        const load = linkedObjects[lt.apiName];
+                        const linked = load?.status === "loaded" ? load.objects : undefined;
 
                         return (
                           <div key={lt.apiName}>
                             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
                               <strong>{lt.displayName || lt.apiName}</strong>
-                              <Tag minimal round>
-                                {linked ? linked.length : "..."}
-                              </Tag>
+                              {linked && <Tag minimal round>{linked.length}</Tag>}
                               <Button
                                 minimal
                                 small
                                 icon="refresh"
+                                aria-label={`Refresh ${lt.displayName || lt.apiName}`}
                                 onClick={() => fetchLinkedObjects(lt.apiName)}
                               />
                             </div>
 
-                            {isLoading ? (
+                            {!load || load.status === "loading" ? (
                               <Spinner size={20} />
+                            ) : load.status === "error" ? (
+                              <Callout intent={Intent.DANGER} title="Could not load linked objects">
+                                {load.message}
+                              </Callout>
                             ) : linked && linked.length === 0 ? (
                               <p style={{ color: "#888", margin: 0, fontSize: "0.85rem" }}>
                                 No linked objects.
@@ -1090,7 +1086,7 @@ export default function ObjectExplorer() {
                           text="Apply Filters"
                           onClick={() => {
                             setPageTokens([]);
-                            void fetchObjects();
+                            refreshObjects();
                           }}
                           style={{ marginTop: 4 }}
                         />
@@ -1105,9 +1101,11 @@ export default function ObjectExplorer() {
                         text="Add Filter"
                         onClick={addFilter}
                       />
-                      <Tag minimal>
-                        {totalCount.toLocaleString("id-ID")} object{totalCount !== 1 ? "s" : ""}
-                      </Tag>
+                      {!loading && !objectsError && (
+                        <Tag minimal>
+                          {totalCount.toLocaleString("id-ID")} object{totalCount !== 1 ? "s" : ""}
+                        </Tag>
+                      )}
                       {clientFilter && (
                         <Tag minimal intent="primary">
                           {sortedObjects.length.toLocaleString("id-ID")} shown
@@ -1118,23 +1116,24 @@ export default function ObjectExplorer() {
                 </div>
 
                 {/* Aggregations */}
-                {aggData && aggData.length > 0 && (
+                {aggData.length > 0 && (
                   <Card style={{ padding: 12, marginBottom: 12 }}>
                     <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
-                      {Object.entries(aggData[0].metrics ?? aggData[0] ?? {}).map(([key, val]) => (
-                        <div key={key} style={{ textAlign: "center" }}>
-                          <div style={{ fontSize: 11, color: "#888", marginBottom: 2 }}>
-                            {key}
+                      {aggData.map(({ type, property, value }) => {
+                        const key = property ? `${type.toLowerCase()}_${property}` : type.toLowerCase();
+                        return (
+                          <div key={key} style={{ textAlign: "center" }}>
+                            <div style={{ fontSize: 11, color: "#888", marginBottom: 2 }}>
+                              {key}
+                            </div>
+                            <Tag minimal round large>
+                              {typeof value === "number"
+                                ? value.toLocaleString("id-ID", { maximumFractionDigits: 2 })
+                                : "—"}
+                            </Tag>
                           </div>
-                          <Tag minimal round large>
-                            {typeof val === "number"
-                              ? val.toLocaleString("id-ID", {
-                                  maximumFractionDigits: 2,
-                                })
-                              : String(val)}
-                          </Tag>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </Card>
                 )}
@@ -1142,6 +1141,8 @@ export default function ObjectExplorer() {
                 {/* Data table */}
                 {loading ? (
                   <Spinner size={40} />
+                ) : objectsError ? (
+                  <NonIdealState icon="error" title="Could not load objects" description={objectsError} />
                 ) : sortedObjects.length === 0 ? (
                   <NonIdealState
                     icon="search"

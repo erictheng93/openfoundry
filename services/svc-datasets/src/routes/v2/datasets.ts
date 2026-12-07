@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import type { DatasetStore, StoredDataset } from "../../store/dataset-store.js";
+import type { DatasetReadWriteStore, StoredDataset } from "../../store/dataset-store.js";
 import { filterDiscoverable, grantCreatorOwner, requireCaller, requirePermission } from "@openfoundry/permissions";
 import { paginateArray } from "./pagination-helpers.js";
 
@@ -17,7 +17,7 @@ function serializeDataset(ds: StoredDataset) {
 
 export async function datasetRoutes(
   app: FastifyInstance,
-  opts: { datasetStore: DatasetStore },
+  opts: { datasetStore: DatasetReadWriteStore },
 ): Promise<void> {
   const { datasetStore } = opts;
 
@@ -31,7 +31,8 @@ export async function datasetRoutes(
   }>("/datasets", {
     preHandler: requireCaller,
   }, async (request) => {
-    const visible = await filterDiscoverable(request, datasetStore.listDatasets(), (d) => d.rid);
+    const datasets = await datasetStore.listDatasets();
+    const visible = await filterDiscoverable(request, datasets, (d) => d.rid);
     const all = visible.map(serializeDataset);
     return paginateArray(all, request.query);
   });
@@ -42,7 +43,7 @@ export async function datasetRoutes(
   }>("/datasets", {
     preHandler: requirePermission("datasets:write"),
   }, async (request, reply) => {
-    const dataset = datasetStore.createDataset(request.body);
+    const dataset = await datasetStore.createDataset(request.body);
     await grantCreatorOwner(request, dataset.rid);
     reply.status(201);
     return serializeDataset(dataset);
@@ -54,7 +55,7 @@ export async function datasetRoutes(
   }>("/datasets/:datasetRid", {
     preHandler: requirePermission("datasets:read"),
   }, async (request) => {
-    const dataset = datasetStore.getDataset(request.params.datasetRid);
+    const dataset = await datasetStore.getDataset(request.params.datasetRid);
     return serializeDataset(dataset);
   });
 
@@ -64,7 +65,7 @@ export async function datasetRoutes(
   }>("/datasets/:datasetRid", {
     preHandler: requirePermission("datasets:delete"),
   }, async (request, reply) => {
-    datasetStore.deleteDataset(request.params.datasetRid);
+    await datasetStore.deleteDataset(request.params.datasetRid);
     reply.status(204);
     return;
   });
@@ -80,7 +81,7 @@ export async function datasetRoutes(
   }>("/datasets/:datasetRid/branches", {
     preHandler: requirePermission("datasets:read"),
   }, async (request) => {
-    const branches = datasetStore.listBranches(request.params.datasetRid);
+    const branches = await datasetStore.listBranches(request.params.datasetRid);
     return paginateArray(branches, request.query);
   });
 
@@ -91,7 +92,7 @@ export async function datasetRoutes(
   }>("/datasets/:datasetRid/branches", {
     preHandler: requirePermission("datasets:write"),
   }, async (request, reply) => {
-    const branch = datasetStore.createBranch(
+    const branch = await datasetStore.createBranch(
       request.params.datasetRid,
       request.body,
     );
@@ -105,7 +106,7 @@ export async function datasetRoutes(
   }>("/datasets/:datasetRid/branches/:branchName", {
     preHandler: requirePermission("datasets:read"),
   }, async (request) => {
-    return datasetStore.getBranch(
+    return await datasetStore.getBranch(
       request.params.datasetRid,
       request.params.branchName,
     );
@@ -117,7 +118,7 @@ export async function datasetRoutes(
   }>("/datasets/:datasetRid/branches/:branchName", {
     preHandler: requirePermission("datasets:delete"),
   }, async (request, reply) => {
-    datasetStore.deleteBranch(
+    await datasetStore.deleteBranch(
       request.params.datasetRid,
       request.params.branchName,
     );
@@ -151,11 +152,11 @@ export async function datasetRoutes(
 
     // SDK compat: resolve branchName query param to branchRid
     if (!branchRid && request.query.branchName) {
-      const branch = datasetStore.getBranch(datasetRid, request.query.branchName);
+      const branch = await datasetStore.getBranch(datasetRid, request.query.branchName);
       branchRid = branch.rid;
     }
 
-    const transaction = datasetStore.openTransaction(datasetRid, {
+    const transaction = await datasetStore.openTransaction(datasetRid, {
       branchRid: branchRid!,
       type: type!,
     });
@@ -172,7 +173,7 @@ export async function datasetRoutes(
       preHandler: requirePermission("datasets:write"),
     },
     async (request) => {
-      return datasetStore.commitTransaction(
+      return await datasetStore.commitTransaction(
         request.params.datasetRid,
         request.params.transactionRid,
       );
@@ -188,7 +189,7 @@ export async function datasetRoutes(
       preHandler: requirePermission("datasets:write"),
     },
     async (request) => {
-      return datasetStore.abortTransaction(
+      return await datasetStore.abortTransaction(
         request.params.datasetRid,
         request.params.transactionRid,
       );

@@ -40,7 +40,7 @@ interface TransactionRow {
   status: string;
   type: string;
   created_at: string;
-  committed_at: string | null;
+  updated_at: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -63,7 +63,7 @@ function rowToTransaction(row: TransactionRow): Transaction {
     status: row.status as TransactionStatus,
     type: row.type as TransactionType,
     createdAt: row.created_at,
-    committedAt: row.committed_at ?? undefined,
+    committedAt: row.status === "COMMITTED" ? row.updated_at : undefined,
   };
 }
 
@@ -272,7 +272,7 @@ export class PgDatasetStore {
 
     const { rows: updated } = await this.pool.query<TransactionRow>({
       text: `UPDATE dataset_transactions
-             SET status = $1, committed_at = NOW()
+             SET status = $1
              WHERE rid = $2
              RETURNING *`,
       values: ["COMMITTED", transactionRid],

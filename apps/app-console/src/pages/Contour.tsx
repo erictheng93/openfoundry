@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Button,
+  Callout,
   Card,
   Colors,
   Elevation,
@@ -13,6 +14,8 @@ import {
 import type { IconName } from "@blueprintjs/icons";
 import PageHeader from "../components/PageHeader";
 import { API_BASE_URL } from "../config";
+import { apiErrorMessage } from "../lib/apiError";
+import { metadataItems, type OntologyFullMetadata } from "../lib/ontologyMetadata";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -37,19 +40,6 @@ interface OntologyMeta {
 /* ------------------------------------------------------------------ */
 /*  Constants                                                          */
 /* ------------------------------------------------------------------ */
-
-// Object types are now fetched dynamically from the selected ontology.
-// This fallback list is used only if metadata fetch fails.
-const FALLBACK_OBJECT_TYPES = [
-  "KelavaCustomer",
-  "KelavaTechnician",
-  "KelavaRoadPlan",
-  "KelavaVisit",
-  "KelavaKPI",
-  "KelavaFlag",
-  "KelavaSchedule",
-  "KelavaServiceArea",
-];
 
 const BOARD_META: Record<
   BoardType,
@@ -130,79 +120,30 @@ function formatCell(val: unknown): string {
 /*  API helpers                                                        */
 /* ------------------------------------------------------------------ */
 
-function authHeaders(): Record<string, string> {
-  const token = localStorage.getItem("token");
-  const h: Record<string, string> = { "Content-Type": "application/json" };
-  if (token) h["Authorization"] = `Bearer ${token}`;
-  return h;
-}
-
-async function fetchOntologies(): Promise<OntologyMeta[]> {
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/v2/ontologies`, {
-      headers: authHeaders(),
-    });
-    if (!res.ok) return [];
-    const body = await res.json();
-    return (body?.data ?? []).map((o: any) => ({
-      rid: o.rid,
-      apiName: o.apiName ?? o.rid,
-      displayName: o.displayName ?? o.apiName ?? o.rid,
-    }));
-  } catch {
-    return [];
-  }
+async function fetchOntologies(signal: AbortSignal): Promise<OntologyMeta[]> {
+  const res = await fetch(`${API_BASE_URL}/api/v2/ontologies`, { signal });
+  if (!res.ok) throw new Error(await apiErrorMessage(res));
+  const { data } = (await res.json()) as { data: OntologyMeta[] };
+  return data;
 }
 
 async function loadObjects(
   ontologyRid: string,
   objectType: string,
-): Promise<Record<string, any>[]> {
-  try {
-    const res = await fetch(
-      `${API_BASE_URL}/api/v2/ontologies/${ontologyRid}/objectSets/loadObjects`,
-      {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({
-          objectSet: { type: "base", objectType },
-          select: [],
-          pageSize: 200,
-        }),
-      },
-    );
-    if (!res.ok) return [];
-    const body = await res.json();
-    return (body?.data ?? []).map((o: any) => o.properties ?? o);
-  } catch {
-    return [];
-  }
-}
-
-/* ------------------------------------------------------------------ */
-/*  Mock data                                                          */
-/* ------------------------------------------------------------------ */
-
-function getMockServiceJobs(): Record<string, any>[] {
-  const today = new Date().toISOString().slice(0, 10);
-  return [
-    { jobId: "J001", customerName: "PT Maju Sejahtera", technicianName: "Budi Santoso", scheduledDate: today, pestType: "Termites", priority: "high", status: "in-progress", amountCharged: 3500000, customerRating: 5, followUpRequired: "no" },
-    { jobId: "J002", customerName: "Restaurant Padang Sederhana", technicianName: "Deni Kurniawan", scheduledDate: today, pestType: "Cockroaches", priority: "urgent", status: "scheduled", amountCharged: 1200000, customerRating: 0, followUpRequired: "no" },
-    { jobId: "J003", customerName: "Hotel Grand Palace", technicianName: "Budi Santoso", scheduledDate: today, pestType: "Bedbugs", priority: "high", status: "scheduled", amountCharged: 4800000, customerRating: 0, followUpRequired: "no" },
-    { jobId: "J004", customerName: "Mall Citra Plaza", technicianName: "Gilang Ramadhan", scheduledDate: today, pestType: "Rodents", priority: "medium", status: "in-progress", amountCharged: 2800000, customerRating: 0, followUpRequired: "no" },
-    { jobId: "J005", customerName: "CV Berkah Jaya", technicianName: "Agus Prayitno", scheduledDate: today, pestType: "Ants", priority: "low", status: "scheduled", amountCharged: 850000, customerRating: 0, followUpRequired: "no" },
-    { jobId: "J006", customerName: "Toko Makmur", technicianName: "Eko Wahyudi", scheduledDate: today, pestType: "Mosquitoes", priority: "medium", status: "scheduled", amountCharged: 1100000, customerRating: 0, followUpRequired: "no" },
-    { jobId: "J007", customerName: "RS Medika Utama", technicianName: "Deni Kurniawan", scheduledDate: "2026-03-02", pestType: "Termites", priority: "high", status: "completed", amountCharged: 5200000, customerRating: 5, followUpRequired: "yes" },
-    { jobId: "J008", customerName: "Sekolah Nusantara", technicianName: "Fajar Nugroho", scheduledDate: "2026-03-03", pestType: "Cockroaches", priority: "medium", status: "completed", amountCharged: 1600000, customerRating: 4, followUpRequired: "yes" },
-    { jobId: "J009", customerName: "PT Maju Sejahtera", technicianName: "Budi Santoso", scheduledDate: "2026-03-05", pestType: "Rodents", priority: "high", status: "completed", amountCharged: 3800000, customerRating: 5, followUpRequired: "no" },
-    { jobId: "J010", customerName: "Hotel Grand Palace", technicianName: "Gilang Ramadhan", scheduledDate: "2026-03-06", pestType: "Bedbugs", priority: "urgent", status: "completed", amountCharged: 6200000, customerRating: 5, followUpRequired: "yes" },
-    { jobId: "J011", customerName: "Mall Citra Plaza", technicianName: "Agus Prayitno", scheduledDate: "2026-03-08", pestType: "Flies", priority: "low", status: "completed", amountCharged: 950000, customerRating: 4, followUpRequired: "no" },
-    { jobId: "J012", customerName: "Restaurant Padang Sederhana", technicianName: "Eko Wahyudi", scheduledDate: "2026-03-09", pestType: "Cockroaches", priority: "high", status: "completed", amountCharged: 1450000, customerRating: 5, followUpRequired: "no" },
-    { jobId: "J013", customerName: "CV Berkah Jaya", technicianName: "Deni Kurniawan", scheduledDate: "2026-03-10", pestType: "Termites", priority: "medium", status: "completed", amountCharged: 2900000, customerRating: 4, followUpRequired: "no" },
-    { jobId: "J014", customerName: "RS Medika Utama", technicianName: "Budi Santoso", scheduledDate: "2026-03-11", pestType: "Ants", priority: "low", status: "completed", amountCharged: 1100000, customerRating: 5, followUpRequired: "no" },
-    { jobId: "J015", customerName: "Hotel Grand Palace", technicianName: "Fajar Nugroho", scheduledDate: "2026-03-12", pestType: "Mosquitoes", priority: "medium", status: "cancelled", amountCharged: 0, customerRating: 0, followUpRequired: "no" },
-    { jobId: "J016", customerName: "Toko Makmur", technicianName: "Agus Prayitno", scheduledDate: "2026-03-13", pestType: "Ants", priority: "low", status: "cancelled", amountCharged: 0, customerRating: 0, followUpRequired: "no" },
-  ];
+  signal: AbortSignal,
+): Promise<Record<string, unknown>[]> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/v2/ontologies/${encodeURIComponent(ontologyRid)}/objectSets/loadObjects`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ objectSet: { type: "base", objectType }, pageSize: 200 }),
+      signal,
+    },
+  );
+  if (!res.ok) throw new Error(await apiErrorMessage(res));
+  const { data } = (await res.json()) as { data: Array<{ properties: Record<string, unknown> }> };
+  return data.map(({ properties }) => properties);
 }
 
 /* ------------------------------------------------------------------ */
@@ -300,9 +241,10 @@ export default function Contour() {
   /* --- State --- */
   const [ontologies, setOntologies] = useState<OntologyMeta[]>([]);
   const [selectedOntology, setSelectedOntology] = useState("");
-  const [objectType, setObjectType] = useState("KelavaCustomer");
+  const [objectType, setObjectType] = useState("");
   const [rows, setRows] = useState<Record<string, any>[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [dynamicObjectTypes, setDynamicObjectTypes] = useState<string[]>([]);
 
   const [boards, setBoards] = useState<Board[]>([]);
@@ -312,56 +254,62 @@ export default function Contour() {
   const numericProps = useMemo(() => inferNumericProperties(rows), [rows]);
   const stringProps = useMemo(() => inferStringProperties(rows), [rows]);
 
-  /* --- Bootstrap: fetch ontologies + initial data --- */
   useEffect(() => {
-    (async () => {
-      const onts = await fetchOntologies();
-      setOntologies(onts);
-      if (onts.length > 0) {
-        // Prefer sanocare-kelava if available
-        const sanocare = onts.find((o) => o.apiName === "sanocare-kelava");
-        setSelectedOntology(sanocare?.rid ?? onts[0].rid);
-      }
-    })();
+    const controller = new AbortController();
+    const { signal } = controller;
+    void fetchOntologies(signal)
+      .then((items) => {
+        if (signal.aborted) return;
+        setOntologies(items);
+        const selected = items.find((item) => item.apiName === "sanocare-kelava") ?? items[0];
+        if (selected) setSelectedOntology(selected.rid);
+        else setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (signal.aborted) return;
+        setError(err instanceof Error ? err.message : String(err));
+        setLoading(false);
+      });
+    return () => controller.abort();
   }, []);
 
-  /* --- Fetch object types when ontology changes --- */
   useEffect(() => {
     if (!selectedOntology) return;
-    (async () => {
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/v2/ontologies/${selectedOntology}/fullMetadata`, { headers: authHeaders() });
-        if (res.ok) {
-          const meta = await res.json();
-          const types = (meta.objectTypes ?? []).map((ot: { apiName: string }) => ot.apiName);
-          setDynamicObjectTypes(types);
-          if (types.length > 0 && !types.includes(objectType)) {
-            setObjectType(types[0]);
-          }
-        }
-      } catch { /* use fallback */ }
-    })();
+    const controller = new AbortController();
+    const { signal } = controller;
+    void fetch(`${API_BASE_URL}/api/v2/ontologies/${encodeURIComponent(selectedOntology)}/fullMetadata`, { signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(await apiErrorMessage(res));
+        const meta = (await res.json()) as OntologyFullMetadata;
+        if (signal.aborted) return;
+        const types = metadataItems(meta.objectTypes).map(({ apiName }) => apiName);
+        setDynamicObjectTypes(types);
+        if (types.length > 0) setObjectType(types[0]);
+        else setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (signal.aborted) return;
+        setError(err instanceof Error ? err.message : String(err));
+        setLoading(false);
+      });
+    return () => controller.abort();
   }, [selectedOntology]);
 
-  /* --- Load objects whenever ontology or objectType changes --- */
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      setLoading(true);
-      let data: Record<string, any>[] = [];
-      if (selectedOntology) {
-        data = await loadObjects(selectedOntology, objectType);
-      }
-      if (data.length === 0) {
-        // fallback to mock data for ServiceJob
-        if (objectType === "ServiceJob") data = getMockServiceJobs();
-      }
-      if (!cancelled) {
-        setRows(data);
-        setLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
+    if (!selectedOntology || !objectType) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void loadObjects(selectedOntology, objectType, signal)
+      .then((items) => {
+        if (!signal.aborted) setRows(items);
+      })
+      .catch((err: unknown) => {
+        if (!signal.aborted) setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
   }, [selectedOntology, objectType]);
 
   /* --- Pre-loaded analysis (set once when rows first load for ServiceJob) --- */
@@ -388,6 +336,14 @@ export default function Contour() {
       ]);
     }
   }, [rows, objectType, defaultLoaded]);
+
+  const resetAnalysis = () => {
+    setRows([]);
+    setBoards([]);
+    setDefaultLoaded(false);
+    setError(null);
+    setLoading(true);
+  };
 
   /* --- Pipeline evaluation (runs client-side on loaded rows) --- */
   const pipelineResult = useMemo(() => {
@@ -833,11 +789,18 @@ export default function Contour() {
           <span style={S.topLabel}>Ontology</span>
           <HTMLSelect
             value={selectedOntology}
-            onChange={(e) => setSelectedOntology(e.target.value)}
+            onChange={(e) => {
+              if (e.target.value === selectedOntology) return;
+              resetAnalysis();
+              setObjectType("");
+              setDynamicObjectTypes([]);
+              setSelectedOntology(e.target.value);
+            }}
+            disabled={ontologies.length === 0}
             options={
               ontologies.length > 0
-                ? ontologies.map((o) => ({ label: o.displayName, value: o.rid }))
-                : [{ label: "(discovering...)", value: "" }]
+                ? ontologies.map((o) => ({ label: o.displayName || o.apiName || o.rid, value: o.rid }))
+                : [{ label: loading ? "(discovering...)" : "No ontologies available", value: "" }]
             }
             style={{ minWidth: 180 }}
           />
@@ -846,17 +809,18 @@ export default function Contour() {
           <HTMLSelect
             value={objectType}
             onChange={(e) => {
+              if (e.target.value === objectType) return;
+              resetAnalysis();
               setObjectType(e.target.value);
-              setBoards([]);
-              setDefaultLoaded(false);
             }}
-            options={dynamicObjectTypes.length > 0 ? dynamicObjectTypes : FALLBACK_OBJECT_TYPES}
+            disabled={dynamicObjectTypes.length === 0}
+            options={dynamicObjectTypes.length > 0 ? dynamicObjectTypes : [{ label: "No object types available", value: "" }]}
             style={{ minWidth: 160 }}
           />
 
           {loading ? (
             <Spinner size={18} />
-          ) : (
+          ) : !error && objectType && (
             <Tag round minimal intent="success" icon="database" large>
               {rows.length} objects loaded
             </Tag>
@@ -869,6 +833,10 @@ export default function Contour() {
             <Spinner size={36} />
             <p style={{ marginTop: 16, color: Colors.GRAY4 }}>Loading {objectType} data...</p>
           </Card>
+        ) : error ? (
+          <Callout intent="danger" title="Could not load analysis data">{error}</Callout>
+        ) : !objectType ? (
+          <Callout>{selectedOntology ? "No object types are available in this ontology." : "No ontologies are available."}</Callout>
         ) : (
           <div style={S.pipeline}>
             {/* Add-step button at the very top */}

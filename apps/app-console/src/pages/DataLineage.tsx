@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Button,
+  Callout,
   Card,
   Colors,
   Icon,
@@ -9,6 +10,7 @@ import {
   Tag,
 } from "@blueprintjs/core";
 import { API_BASE_URL } from "../config";
+import { apiErrorMessage } from "../lib/apiError";
 
 /* ---------- types ---------- */
 
@@ -196,65 +198,63 @@ export default function DataLineage() {
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [filterText, setFilterText] = useState("");
   const [objectCounts, setObjectCounts] = useState<Record<string, number>>({});
-  const [loadingCounts, setLoadingCounts] = useState(false);
+  const [loadingCounts, setLoadingCounts] = useState(true);
+  const [countError, setCountError] = useState<string | null>(null);
   const [tooltipInfo, setTooltipInfo] = useState<{
     node: LineageNode;
     x: number;
     y: number;
   } | null>(null);
 
-  const token = localStorage.getItem("token") ?? "";
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-
-  // Fetch ontology object counts on mount
+  // Only the pest-control ontology can provide counts for this example graph.
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+
     const fetchCounts = async () => {
-      setLoadingCounts(true);
-      try {
-        const ontRes = await fetch(`${API_BASE_URL}/api/v2/ontologies`, {
-          headers,
-        });
-        const ontData = await ontRes.json();
-        const ontList = ontData.data ?? [];
-        if (ontList.length === 0) {
-          setLoadingCounts(false);
-          return;
+      const response = await fetch(`${API_BASE_URL}/api/v2/ontologies`, { signal });
+      if (!response.ok) throw new Error(await apiErrorMessage(response));
+      const { data } = (await response.json()) as {
+        data: Array<{ rid: string; apiName: string }>;
+      };
+      const ontology = data.find(({ apiName }) => apiName === "pest-control");
+      if (!ontology) return;
+
+      const results = await Promise.allSettled(
+        NODES.filter(({ category }) => category === "object").map(async ({ id, label }) => {
+          const response = await fetch(
+            `${API_BASE_URL}/api/v2/ontologies/${encodeURIComponent(ontology.rid)}/objects/${encodeURIComponent(label)}?pageSize=1`,
+            { signal },
+          );
+          if (!response.ok) throw new Error(`${label}: ${await apiErrorMessage(response)}`);
+          const body = (await response.json()) as { totalCount: number };
+          return [id, body.totalCount] as const;
+        }),
+      );
+      if (signal.aborted) return;
+
+      const counts: Record<string, number> = {};
+      const errors: string[] = [];
+      for (const result of results) {
+        if (result.status === "fulfilled") {
+          const [id, count] = result.value;
+          counts[id] = count;
+        } else {
+          errors.push(result.reason instanceof Error ? result.reason.message : String(result.reason));
         }
-        const rid = ontList[0].rid;
-        const objectTypes = [
-          "Customer",
-          "Technician",
-          "ServiceJob",
-          "TreatmentProduct",
-          "Invoice",
-          "Vehicle",
-          "Schedule",
-        ];
-        const counts: Record<string, number> = {};
-        await Promise.all(
-          objectTypes.map(async (type) => {
-            try {
-              const res = await fetch(
-                `${API_BASE_URL}/api/v2/ontologies/${rid}/objects/${type}?pageSize=1`,
-                { headers },
-              );
-              const data = await res.json();
-              counts[`obj-${type}`] = data.totalCount ?? data.data?.length ?? 0;
-            } catch {
-              /* skip */
-            }
-          }),
-        );
-        setObjectCounts(counts);
-      } catch {
-        /* skip */
       }
-      setLoadingCounts(false);
+      setObjectCounts(counts);
+      if (errors.length) setCountError(errors.join(" "));
     };
-    fetchCounts();
+
+    void fetchCounts()
+      .catch((err: unknown) => {
+        if (!signal.aborted) setCountError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!signal.aborted) setLoadingCounts(false);
+      });
+    return () => controller.abort();
   }, []);
 
   // Merge counts into nodes
@@ -389,6 +389,15 @@ export default function DataLineage() {
         </span>
         {loadingCounts && <Spinner size={16} />}
       </div>
+
+      <p style={{ color: Colors.GRAY3 }}>
+        Example pest-control lineage. Live record counts are shown when available.
+      </p>
+      {countError && (
+        <Callout intent="warning" title="Could not load live record counts" style={{ marginBottom: 16 }}>
+          {countError}
+        </Callout>
+      )}
 
       <div style={{ display: "flex", gap: 16 }}>
         {/* ---- Left Sidebar ---- */}

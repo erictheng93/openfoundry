@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Callout,
@@ -15,6 +15,8 @@ import {
 } from "@blueprintjs/core";
 import PageHeader from "../components/PageHeader";
 import { API_BASE_URL } from "../config";
+import { apiErrorMessage } from "../lib/apiError";
+import { metadataItems, type OntologyFullMetadata } from "../lib/ontologyMetadata";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -22,17 +24,6 @@ import { API_BASE_URL } from "../config";
 
 interface OntologyListResponse {
   data: Array<{ rid: string; apiName: string; displayName: string }>;
-}
-
-interface ObjectTypeMetadata {
-  apiName: string;
-  displayName?: string;
-  properties: Record<string, { type: string; displayName?: string }>;
-  primaryKey: string;
-}
-
-interface FullMetadataResponse {
-  objectTypes: ObjectTypeMetadata[];
 }
 
 interface OntologyObject {
@@ -44,7 +35,7 @@ interface OntologyObject {
 
 interface LoadObjectsResponse {
   data: OntologyObject[];
-  totalCount: number;
+  nextPageToken?: string;
 }
 
 interface HealthCheck {
@@ -157,42 +148,50 @@ function isEmpty(v: unknown): boolean {
 /*  Data fetching                                                      */
 /* ------------------------------------------------------------------ */
 
-async function fetchOntologyRid(): Promise<string> {
-  const res = await fetch(`${API_BASE_URL}/api/v2/ontologies`, {
-    headers: { "Content-Type": "application/json" },
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = (await res.json()) as OntologyListResponse;
-  return data.data[0]?.rid ?? "";
+async function fetchOntologyRid(signal: AbortSignal): Promise<string> {
+  const res = await fetch(`${API_BASE_URL}/api/v2/ontologies`, { signal });
+  if (!res.ok) throw new Error(await apiErrorMessage(res));
+  const { data } = (await res.json()) as OntologyListResponse;
+  return (data.find(({ apiName }) => apiName === "pest-control") ?? data[0])?.rid ?? "";
 }
 
-async function fetchMetadata(rid: string): Promise<ObjectTypeMetadata[]> {
-  const res = await fetch(`${API_BASE_URL}/api/v2/ontologies/${rid}/fullMetadata`, {
-    headers: { "Content-Type": "application/json" },
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = (await res.json()) as FullMetadataResponse;
-  return data.objectTypes ?? [];
+async function fetchMetadata(rid: string, signal: AbortSignal) {
+  const res = await fetch(
+    `${API_BASE_URL}/api/v2/ontologies/${encodeURIComponent(rid)}/fullMetadata`,
+    { signal },
+  );
+  if (!res.ok) throw new Error(await apiErrorMessage(res));
+  const data = (await res.json()) as OntologyFullMetadata;
+  return metadataItems(data.objectTypes);
 }
 
 async function fetchAllObjects(
   rid: string,
   objectType: string,
+  signal: AbortSignal,
 ): Promise<OntologyObject[]> {
-  const res = await fetch(
-    `${API_BASE_URL}/api/v2/ontologies/${rid}/objectSets/loadObjects`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        objectSet: { type: "base", objectType },
-        pageSize: 500,
-      }),
-    },
-  );
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = (await res.json()) as LoadObjectsResponse;
-  return data.data ?? [];
+  const objects: OntologyObject[] = [];
+  let pageToken: string | undefined;
+  do {
+    const res = await fetch(
+      `${API_BASE_URL}/api/v2/ontologies/${encodeURIComponent(rid)}/objectSets/loadObjects`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          objectSet: { type: "base", objectType },
+          pageSize: 500,
+          pageToken,
+        }),
+        signal,
+      },
+    );
+    if (!res.ok) throw new Error(`${objectType}: ${await apiErrorMessage(res)}`);
+    const data = (await res.json()) as LoadObjectsResponse;
+    objects.push(...data.data);
+    pageToken = data.nextPageToken;
+  } while (pageToken);
+  return objects;
 }
 
 /* ------------------------------------------------------------------ */
@@ -502,46 +501,35 @@ export default function DataHealth() {
   const [expandedType, setExpandedType] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
 
-  /* ---- Run all health checks ---- */
+  const request = useRef<AbortController | null>(null);
+
   const runAllChecks = useCallback(async () => {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
     setRunning(true);
     setError(null);
     try {
-      const rid = await fetchOntologyRid();
-      if (!rid) {
-        setError("No ontology found");
-        setRunning(false);
-        setLoading(false);
-        return;
-      }
+      const rid = await fetchOntologyRid(signal);
+      const available = rid ? await fetchMetadata(rid, signal) : [];
+      const types = available.filter(({ apiName }) => OBJECT_TYPES.includes(apiName));
 
-      const metadata = await fetchMetadata(rid);
-      const metaMap: Record<string, ObjectTypeMetadata> = {};
-      for (const m of metadata) metaMap[m.apiName] = m;
-
-      // Fetch all objects for all types in parallel
-      const objectsByType: Record<string, OntologyObject[]> = {};
-      await Promise.all(
-        OBJECT_TYPES.map(async (ot) => {
-          try {
-            objectsByType[ot] = await fetchAllObjects(rid, ot);
-          } catch {
-            objectsByType[ot] = [];
-          }
-        }),
+      const objectsByType = Object.fromEntries(
+        await Promise.all(types.map(async ({ apiName }) =>
+          [apiName, await fetchAllObjects(rid, apiName, signal)] as const,
+        )),
       );
+      if (signal.aborted) return;
 
-      // Run checks for each type
-      const results: ObjectTypeHealth[] = OBJECT_TYPES.map((ot) => {
-        const objects = objectsByType[ot] ?? [];
-        const { checks, issues } = runChecks(ot, objects, objectsByType);
-        const score = computeOverallScore(checks);
-        const meta = metaMap[ot];
+      const results = types.map(({ apiName, displayName }) => {
+        const objects = objectsByType[apiName];
+        const { checks, issues } = runChecks(apiName, objects, objectsByType);
         return {
-          apiName: ot,
-          displayName: meta?.displayName ?? ot,
+          apiName,
+          displayName: displayName ?? apiName,
           count: objects.length,
-          score,
+          score: computeOverallScore(checks),
           checks,
           issues,
         };
@@ -550,18 +538,24 @@ export default function DataHealth() {
       setHealthData(results);
       setLastChecked(new Date());
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (!signal.aborted) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
-      setRunning(false);
+      if (request.current === controller) {
+        request.current = null;
+        setLoading(false);
+        setRunning(false);
+      }
     }
   }, []);
 
-  /* ---- Initial load + auto-refresh ---- */
   useEffect(() => {
     void runAllChecks();
     const interval = setInterval(() => void runAllChecks(), AUTO_REFRESH_MS);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      request.current?.abort();
+      request.current = null;
+    };
   }, [runAllChecks]);
 
   /* ---- Computed values ---- */
@@ -612,11 +606,17 @@ export default function DataHealth() {
       />
 
       {error && (
-        <Callout intent={Intent.DANGER} icon="error" style={{ marginBottom: 16 }}>
+        <Callout intent={Intent.DANGER} icon="error" title="Could not run health checks" style={{ marginBottom: 16 }}>
           {error}
+          {lastChecked && " Showing results from the last successful run."}
         </Callout>
       )}
 
+      {healthData.length === 0 && !error && (
+        <Callout>No object types with configured health checks are available.</Callout>
+      )}
+
+      {healthData.length > 0 && <>
       {/* ---- Overall Health Banner ---- */}
       <Card elevation={Elevation.TWO} style={{ marginBottom: 24 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 32, flexWrap: "wrap" }}>
@@ -782,7 +782,7 @@ export default function DataHealth() {
       <Card elevation={Elevation.ONE}>
         {allIssues.length === 0 ? (
           <Callout intent={Intent.SUCCESS} icon="tick-circle">
-            No issues discovered. All data health checks passed.
+            No issues recorded for the checked objects.
           </Callout>
         ) : (
           <HTMLTable compact striped interactive style={{ width: "100%" }}>
@@ -818,6 +818,7 @@ export default function DataHealth() {
           </HTMLTable>
         )}
       </Card>
+      </>}
     </div>
   );
 }

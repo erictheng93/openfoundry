@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { ConnectivityStore } from "../../connectivity/store.js";
-import type { DatasetReadWriteStore, DatasetStore } from "../../store/dataset-store.js";
+import type { DatasetReadWriteStore } from "../../store/dataset-store.js";
+import type { PgPipelineStore } from "../../store/pg-pipeline-store.js";
 import type { PipelineStore } from "../../store/pipeline-store.js";
 import { connectivityRoutes } from "./connectivity.js";
 import { datasetRoutes } from "./datasets.js";
@@ -10,9 +11,9 @@ import { pipelineRoutes } from "./pipelines.js";
 export async function v2Routes(
   app: FastifyInstance,
   opts: {
-    datasetStore: DatasetStore;
+    datasetStore: DatasetReadWriteStore;
     fileStore: FileReadWriteStore;
-    pipelineStore: PipelineStore;
+    pipelineStore: PipelineStore | PgPipelineStore;
     connectivityStore: ConnectivityStore;
   },
 ): Promise<void> {
@@ -28,7 +29,6 @@ export async function v2Routes(
   });
   await app.register(connectivityRoutes, {
     store: opts.connectivityStore,
-    // The store may be the Postgres one at runtime; the interface awaits both.
-    datasetStore: opts.datasetStore as DatasetReadWriteStore,
+    datasetStore: opts.datasetStore,
   });
 }

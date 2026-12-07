@@ -62,6 +62,8 @@ export interface OpenTransactionInput {
 export interface DatasetReadWriteStore {
   createDataset(input: CreateDatasetInput): StoredDataset | Promise<StoredDataset>;
   getDataset(rid: string): StoredDataset | Promise<StoredDataset>;
+  listDatasets(): StoredDataset[] | Promise<StoredDataset[]>;
+  deleteDataset(rid: string): void | Promise<void>;
   createBranch(
     datasetRid: string,
     input: CreateBranchInput,

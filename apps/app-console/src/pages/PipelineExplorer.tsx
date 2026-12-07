@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Button,
+  Callout,
   Card,
   Collapse,
   Elevation,
@@ -14,6 +15,7 @@ import {
 } from "@blueprintjs/core";
 import PageHeader from "../components/PageHeader";
 import { useApi } from "../hooks/useApi";
+import { describeApiError } from "../lib/apiError";
 import { API_BASE_URL } from "../config";
 
 /* ------------------------------------------------------------------ */
@@ -203,15 +205,16 @@ export default function PipelineExplorer() {
   const [runningPipeline, setRunningPipeline] = useState<string | null>(null);
   const [lastRunResult, setLastRunResult] = useState<Record<string, PipelineRun>>({});
   const [executeResults, setExecuteResults] = useState<Record<string, ExecuteResult>>({});
+  const [runErrors, setRunErrors] = useState<Record<string, string | undefined>>({});
 
   const {
     data: pipelineData,
     loading,
-    refetch,
+    error,
   } = useApi<PipelineListResponse>("/api/v2/pipelines");
 
   // Fetch runs for expanded pipeline
-  const { data: runsData, loading: runsLoading } = useApi<RunListResponse>(
+  const { data: runsData, loading: runsLoading, error: runsError, refetch: refetchRuns } = useApi<RunListResponse>(
     expandedPipeline ? `/api/v2/pipelines/${expandedPipeline}/runs` : "",
   );
 
@@ -228,34 +231,31 @@ export default function PipelineExplorer() {
   const triggerRun = useCallback(
     async (pipeline: Pipeline) => {
       setRunningPipeline(pipeline.rid);
+      setRunErrors((prev) => ({ ...prev, [pipeline.rid]: undefined }));
       try {
         const res = await fetch(
           `${API_BASE_URL}/api/v2/pipelines/${pipeline.rid}/execute`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-          },
+          { method: "POST" },
         );
-        if (res.ok) {
-          const result = (await res.json()) as ExecuteResult;
+        const body = await res.json().catch(() => null) as (ExecuteResult & { errorName?: string }) | null;
+        if (body && (res.ok || (body.status === "FAILED" && body.pipelineRid === pipeline.rid))) {
+          const result = body;
           setLastRunResult((prev) => ({ ...prev, [pipeline.rid]: result }));
           setExecuteResults((prev) => ({ ...prev, [pipeline.rid]: result }));
-          // Auto-expand to show results
           setExpandedPipeline(pipeline.rid);
-          refetch();
+          refetchRuns();
         } else {
-          const errBody = await res.json().catch(() => ({}));
-          const errResult = errBody as ExecuteResult;
-          if (errResult.status) {
-            setLastRunResult((prev) => ({ ...prev, [pipeline.rid]: errResult }));
-            setExecuteResults((prev) => ({ ...prev, [pipeline.rid]: errResult }));
-          }
+          const message = body?.error || describeApiError(res.status, body);
+          setRunErrors((prev) => ({ ...prev, [pipeline.rid]: message }));
         }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setRunErrors((prev) => ({ ...prev, [pipeline.rid]: message }));
       } finally {
         setRunningPipeline(null);
       }
     },
-    [refetch],
+    [refetchRuns],
   );
 
   // Auto-clear the success/failure banner after 15 seconds (keep the data table)
@@ -266,7 +266,7 @@ export default function PipelineExplorer() {
     return () => clearTimeout(timer);
   }, [lastRunResult]);
 
-  const runs = runsData?.data ?? [];
+  const runs = (runsData?.data ?? []).filter((run) => run.pipelineRid === expandedPipeline);
 
   return (
     <>
@@ -289,6 +289,8 @@ export default function PipelineExplorer() {
       {/* Content */}
       {loading ? (
         <Spinner size={40} />
+      ) : error ? (
+        <Callout intent={Intent.DANGER} title="Could not load pipelines">{error.message}</Callout>
       ) : pipelines.length === 0 ? (
         <NonIdealState
           icon="data-lineage"
@@ -352,6 +354,10 @@ export default function PipelineExplorer() {
                     />
                   </div>
                 </div>
+
+                {runErrors[pipeline.rid] && (
+                  <Callout intent={Intent.DANGER} title="Could not run pipeline">{runErrors[pipeline.rid]}</Callout>
+                )}
 
                 {pipeline.description && (
                   <p
@@ -656,6 +662,8 @@ export default function PipelineExplorer() {
                     </h4>
                     {runsLoading ? (
                       <Spinner size={20} />
+                    ) : runsError ? (
+                      <Callout intent={Intent.DANGER} title="Could not load run history">{runsError.message}</Callout>
                     ) : runs.length === 0 ? (
                       <p style={{ color: "#5c7080", fontSize: "0.85rem" }}>
                         No runs recorded. Click "Run" to execute this pipeline.

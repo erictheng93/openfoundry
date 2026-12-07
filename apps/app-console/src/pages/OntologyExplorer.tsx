@@ -28,7 +28,7 @@ export default function OntologyExplorer() {
   const [selectedRid, setSelectedRid] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<string>("objectTypes");
 
-  const { data: ontologyList, loading: listLoading } =
+  const { data: ontologyList, loading: listLoading, error: listError } =
     useApi<OntologyListResponse>("/api/v2/ontologies");
 
   const { data: ontologyDetail, loading: detailLoading, error: detailError } =
@@ -60,6 +60,8 @@ export default function OntologyExplorer() {
         <Card className="two-panel__left">
           {listLoading ? (
             <Spinner size={30} />
+          ) : listError ? (
+            <NonIdealState icon="error" title="Could not load ontologies" description={listError.message} />
           ) : treeNodes.length === 0 ? (
             <NonIdealState icon="search" title="No ontologies found" />
           ) : (

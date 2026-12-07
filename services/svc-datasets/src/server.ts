@@ -159,9 +159,9 @@ export async function createServer(
   await app.register(healthRoutes);
   await app.register(v2Routes, {
     prefix: "/api/v2",
-    datasetStore: datasetStore as DatasetStore,
+    datasetStore,
     fileStore,
-    pipelineStore: pipelineStore as PipelineStore,
+    pipelineStore,
     connectivityStore,
   });
   await app.register(v1Routes, {

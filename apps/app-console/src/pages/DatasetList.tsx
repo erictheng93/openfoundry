@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import {
   Button,
+  Callout,
   Dialog,
   DialogBody,
   DialogFooter,
@@ -12,12 +13,13 @@ import {
 import PageHeader from "../components/PageHeader";
 import DataTable, { type ColumnDef } from "../components/DataTable";
 import { useApi } from "../hooks/useApi";
+import { apiErrorMessage } from "../lib/apiError";
 import { API_BASE_URL } from "../config";
 
 interface Dataset {
   rid: string;
   name: string;
-  parentFolderRid: string;
+  parentFolderRid?: string;
 }
 
 interface DatasetListResponse {
@@ -25,7 +27,7 @@ interface DatasetListResponse {
 }
 
 export default function DatasetList() {
-  const { data, loading, refetch } = useApi<DatasetListResponse>(
+  const { data, loading, error, refetch } = useApi<DatasetListResponse>(
     "/api/v2/datasets",
   );
 
@@ -33,6 +35,7 @@ export default function DatasetList() {
   const [newName, setNewName] = useState("");
   const [newParent, setNewParent] = useState("");
   const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
 
   const datasets = data?.data ?? [];
 
@@ -51,22 +54,29 @@ export default function DatasetList() {
     {
       key: "parentFolderRid",
       header: "Parent Folder",
-      render: (row) => row.parentFolderRid,
+      render: (row) => row.parentFolderRid ?? "—",
     },
   ];
 
   const handleCreate = useCallback(async () => {
     setCreating(true);
+    setCreateError(null);
     try {
-      await fetch(`${API_BASE_URL}/api/v2/datasets`, {
+      const response = await fetch(`${API_BASE_URL}/api/v2/datasets`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newName, parentFolderRid: newParent }),
+        body: JSON.stringify({ name: newName.trim(), parentFolderRid: newParent.trim() || undefined }),
       });
+      if (!response.ok) {
+        setCreateError(await apiErrorMessage(response));
+        return;
+      }
       setDialogOpen(false);
       setNewName("");
       setNewParent("");
       refetch();
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : String(err));
     } finally {
       setCreating(false);
     }
@@ -81,13 +91,15 @@ export default function DatasetList() {
             icon="add"
             intent={Intent.PRIMARY}
             text="Create Dataset"
-            onClick={() => setDialogOpen(true)}
+            onClick={() => { setCreateError(null); setDialogOpen(true); }}
           />
         }
       />
 
       {loading ? (
         <Spinner size={40} />
+      ) : error ? (
+        <Callout intent={Intent.DANGER} title="Could not load datasets">{error.message}</Callout>
       ) : (
         <DataTable
           columns={columns}
@@ -104,6 +116,7 @@ export default function DatasetList() {
         title="Create Dataset"
       >
         <DialogBody>
+          {createError && <Callout intent={Intent.DANGER} title="Could not create dataset">{createError}</Callout>}
           <FormGroup label="Dataset Name" labelFor="ds-name">
             <InputGroup
               id="ds-name"
@@ -112,7 +125,7 @@ export default function DatasetList() {
               onChange={(e) => setNewName(e.target.value)}
             />
           </FormGroup>
-          <FormGroup label="Parent Folder RID" labelFor="ds-parent">
+          <FormGroup label="Parent Folder RID (optional)" labelFor="ds-parent">
             <InputGroup
               id="ds-parent"
               placeholder="ri.compass.main.folder...."
@@ -129,7 +142,7 @@ export default function DatasetList() {
                 intent={Intent.PRIMARY}
                 text="Create"
                 loading={creating}
-                disabled={!newName || !newParent}
+                disabled={!newName.trim()}
                 onClick={handleCreate}
               />
             </>

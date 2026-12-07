@@ -17,6 +17,7 @@ import {
 } from "@blueprintjs/core";
 import PageHeader from "../components/PageHeader";
 import { useApi } from "../hooks/useApi";
+import { apiErrorMessage } from "../lib/apiError";
 import { API_BASE_URL } from "../config";
 
 /* ------------------------------------------------------------------ */
@@ -277,15 +278,15 @@ function ImportWizard({ isOpen, onClose, fileType }: ImportWizardProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Fetch ontologies
-  const { data: ontologyList } = useApi<OntologyListResponse>("/api/v2/ontologies");
+  const { data: ontologyList, loading: ontologiesLoading, error: ontologiesError } =
+    useApi<OntologyListResponse>(isOpen ? "/api/v2/ontologies" : "");
   const ontologies = ontologyList?.data ?? [];
   const [selectedOntologyRid, setSelectedOntologyRid] = useState("");
   const effectiveRid = selectedOntologyRid || (ontologies.length > 0 ? ontologies[0].rid : "");
 
   // Fetch existing object types
-  const { data: objectTypesData } = useApi<ObjectTypeListResponse>(
-    effectiveRid ? `/api/v2/ontologies/${effectiveRid}/objectTypes` : "",
-  );
+  const { data: objectTypesData, loading: objectTypesLoading, error: objectTypesError } =
+    useApi<ObjectTypeListResponse>(isOpen && effectiveRid ? `/api/v2/ontologies/${effectiveRid}/objectTypes` : "");
   const existingTypes = objectTypesData?.data ?? [];
   const [useExistingType, setUseExistingType] = useState(false);
   const [selectedExistingType, setSelectedExistingType] = useState("");
@@ -379,11 +380,7 @@ function ImportWizard({ isOpen, onClose, fileType }: ImportWizardProps) {
   const doImport = async () => {
     setStep("importing");
     setError(null);
-    const token = localStorage.getItem("token");
-    const authHeaders: HeadersInit = {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    };
+    const headers = { "Content-Type": "application/json" };
 
     const targetType = useExistingType ? selectedExistingType : objectTypeName;
 
@@ -394,18 +391,22 @@ function ImportWizard({ isOpen, onClose, fileType }: ImportWizardProps) {
         for (const prop of Object.values(columnMapping)) {
           if (prop) properties[prop] = { type: "string" };
         }
-        await fetch(`${API_BASE_URL}/api/v2/ontologies/${effectiveRid}/objectTypes`, {
+        const res = await fetch(`${API_BASE_URL}/api/v2/ontologies/${effectiveRid}/objectTypes`, {
           method: "POST",
-          headers: authHeaders,
+          headers,
           body: JSON.stringify({
             apiName: targetType,
             displayName: targetType.replace(/_/g, " "),
-            primaryKey: columnMapping[primaryKeyCol] || "id",
+            primaryKeyApiName: columnMapping[primaryKeyCol] || "id",
+            primaryKeyType: "string",
             properties,
           }),
         });
-      } catch {
-        // Object type may already exist, continue
+        if (!res.ok) throw new Error(await apiErrorMessage(res));
+      } catch (err) {
+        setStep("mapping");
+        setError(`Could not create object type. ${err instanceof Error ? err.message : String(err)}`);
+        return;
       }
     }
 
@@ -414,6 +415,7 @@ function ImportWizard({ isOpen, onClose, fileType }: ImportWizardProps) {
     setImportTotal(total);
     let success = 0;
     let failed = 0;
+    let firstFailure: string | undefined;
 
     for (let i = 0; i < total; i++) {
       const row = rows[i];
@@ -430,13 +432,14 @@ function ImportWizard({ isOpen, onClose, fileType }: ImportWizardProps) {
           `${API_BASE_URL}/api/v2/ontologies/${effectiveRid}/objects/${targetType}`,
           {
             method: "POST",
-            headers: authHeaders,
+            headers,
             body: JSON.stringify({ primaryKey: pkValue, properties }),
           },
         );
-        if (res.ok) success++;
-        else failed++;
-      } catch {
+        if (!res.ok) throw new Error(await apiErrorMessage(res));
+        success++;
+      } catch (err) {
+        firstFailure ??= err instanceof Error ? err.message : String(err);
         failed++;
       }
 
@@ -444,6 +447,7 @@ function ImportWizard({ isOpen, onClose, fileType }: ImportWizardProps) {
     }
 
     setImportResult({ success, failed });
+    if (firstFailure) setError(`First row error: ${firstFailure}`);
     setStep("done");
   };
 
@@ -550,13 +554,21 @@ function ImportWizard({ isOpen, onClose, fileType }: ImportWizardProps) {
         {/* Step 3: Mapping */}
         {step === "mapping" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            {ontologiesError && <Callout intent={Intent.DANGER} title="Could not load ontologies">{ontologiesError.message}</Callout>}
+            {useExistingType && objectTypesError && (
+              <Callout intent={Intent.DANGER} title="Could not load object types">{objectTypesError.message}</Callout>
+            )}
             {/* Target ontology */}
             <label className="bp5-label">
               Target Ontology
               <div className="bp5-html-select" style={{ width: "100%" }}>
                 <select
                   value={effectiveRid}
-                  onChange={(e) => setSelectedOntologyRid(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedOntologyRid(e.target.value);
+                    setSelectedExistingType("");
+                  }}
+                  disabled={ontologiesLoading || !!ontologiesError}
                   style={{ width: "100%" }}
                 >
                   {ontologies.map((o) => (
@@ -564,7 +576,9 @@ function ImportWizard({ isOpen, onClose, fileType }: ImportWizardProps) {
                       {o.displayName || o.apiName}
                     </option>
                   ))}
-                  {ontologies.length === 0 && <option value="">No ontologies</option>}
+                  {ontologies.length === 0 && (
+                    <option value="">{ontologiesLoading ? "Loading ontologies..." : ontologiesError ? "Ontologies unavailable" : "No ontologies"}</option>
+                  )}
                 </select>
                 <span className="bp5-icon bp5-icon-double-caret-vertical" />
               </div>
@@ -591,6 +605,7 @@ function ImportWizard({ isOpen, onClose, fileType }: ImportWizardProps) {
                   <select
                     value={selectedExistingType}
                     onChange={(e) => setSelectedExistingType(e.target.value)}
+                    disabled={objectTypesLoading || !!objectTypesError}
                     style={{ width: "100%" }}
                   >
                     <option value="">Select object type...</option>
@@ -742,7 +757,8 @@ function ImportWizard({ isOpen, onClose, fileType }: ImportWizardProps) {
                   onClick={doImport}
                   disabled={
                     (!useExistingType && !objectTypeName) ||
-                    (useExistingType && !selectedExistingType) ||
+                    (useExistingType && (!selectedExistingType || objectTypesLoading || !!objectTypesError)) ||
+                    ontologiesLoading || !!ontologiesError ||
                     !effectiveRid
                   }
                 />
@@ -840,11 +856,11 @@ export default function DataConnection() {
         </div>
       </section>
 
-      {/* ---- Active Connections ---- */}
+      {/* ---- Example Connections ---- */}
       <section>
         <h3 style={{ marginBottom: 12, display: "flex", alignItems: "center", gap: 8 }}>
           <Icon icon="data-lineage" />
-          Active Connections
+          Example Connections
         </h3>
         <Card elevation={Elevation.ONE} style={{ padding: 0 }}>
           <HTMLTable bordered compact striped style={{ width: "100%" }}>
