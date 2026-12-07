@@ -60,7 +60,7 @@ ssh -N -L 127.0.0.1:3000:127.0.0.1:3000 user@linux-host
 
 ## 執行架構
 
-根目錄 [Compose 設定](../docker-compose.yml) 啟動兩個容器。`openfoundry` 容器執行 Vite Console 和十個後端服務，`postgres` 容器執行 PostgreSQL 16。瀏覽器存取 Console 時，Vite 將 `/api` 和 `/multipass` 請求轉送到同一容器的 Gateway。Gateway 再依路徑轉送至相應服務。
+根目錄 [Compose 設定](../docker-compose.yml) 啟動兩個容器。`openfoundry` 容器執行 Vite Console 和十二個後端服務，`postgres` 容器執行 PostgreSQL 16。瀏覽器存取 Console 時，Vite 將 `/api` 和 `/multipass` 請求轉送到同一容器的 Gateway。Gateway 再依路徑轉送至相應服務。
 
 | 服務 | 內部埠 | 責任 |
 | --- | --- | --- |
@@ -71,13 +71,15 @@ ssh -N -L 127.0.0.1:3000:127.0.0.1:3000 user@linux-host
 | Actions | 8083 | 驗證參數及執行業務動作 |
 | Multipass | 8084 | OAuth、登入和 Token 簽發 |
 | Datasets | 8085 | 資料集、分支、檔案、Pipeline 和資料連線 |
+| Compass | 8086 | 已登記資源的目錄、階層及搜尋 |
 | Admin | 8087 | 使用者、群組、資源政策和角色授權 |
 | Functions | 8088 | 函式清單和執行 |
+| Webhooks | 8089 | Webhook 設定及投遞紀錄 |
 | Sentinel | 8091 | 通知、監控和排程 |
 | AIP | 8092 | 對話、AI 代理和模型資源 |
 | PostgreSQL | 5432 | 結構化資料與持久化 |
 
-根目錄 Compose 發布 Console、Gateway 和 PostgreSQL 的主機埠。服務透過內部埠互通。Compass、Webhooks 和 Media 需要另外啟動。
+根目錄 Compose 發布 Console、Gateway 和 PostgreSQL 的主機埠。服務透過內部埠互通。Media 需要另外啟動。
 
 ## 資料模型與儲存
 
@@ -96,6 +98,8 @@ ssh -N -L 127.0.0.1:3000:127.0.0.1:3000 user@linux-host
 - `pgdata` 保存 PostgreSQL 資料。初始化時載入 [基礎 schema](../scripts/migrate.sql) 及 Compose 指定的 Pipeline migrations。
 - `openfoundry-data` 掛載到 `/tmp/openfoundry-data`，供採用本機檔案儲存的元件使用。
 - 根目錄 Compose 中的 Sentinel 採用記憶體儲存。通知、監控設定和執行紀錄會在 Sentinel 程序重啟時清空。
+- Compass 的資源目錄採用記憶體儲存，服務重啟後會清空。
+- 使用 PostgreSQL 儲存 Sentinel 監控設定的既有部署，需先套用 [017 遷移](../db/migrations/017_sentinel_monitor_ontology.sql)，讓監控條件能保存 Ontology RID。
 - Compose 初始化 SQL 只會在空的 `pgdata` 執行。既有資料庫需先確認已套用哪些 migration，再升級。Compose schema 與 [完整遷移系列](../db/migrations/) 有差異，例如後者包含多租戶 RLS。
 - 儲存資料連線憑證需要在 Datasets 服務環境配置 `CONNECTIVITY_SECRETS_KEY`。其值是 Base64 編碼的 32 位元組金鑰，根目錄 Compose 目前未轉入該變數。
 
@@ -159,7 +163,7 @@ curl -fsS "http://localhost:${mapping##*:}/status/health"
 | 取得 OAuth Token | `POST /multipass/api/oauth2/token` |
 | 查目前登入的使用者 | `GET /multipass/api/auth/me` |
 
-`/api/v1` 和 `/api/v2` 各自有資料格式與支援範圍。以資料集分支為例，v1 使用 `branchId`，v2 使用 `name`。遷移客戶端時，應同時檢查路徑、請求和回應結構。v1 的支援清單見 [README](../README.md#foundry-v1-api)。
+`/api/v1` 和 `/api/v2` 各自有資料格式與支援範圍。以資料集分支為例，v1 使用 `branchId`，v2 使用 `name`。遷移客戶端時，應同時檢查路徑、請求和回應結構。[繁中 API 參考](guide-zh-TW.md#api-參考) · [README 的 v1 路由清單](../README.md#foundry-v1-api)
 
 ## 身分驗證與授權
 
@@ -167,7 +171,7 @@ curl -fsS "http://localhost:${mapping##*:}/status/health"
 
 Console 採用 OAuth Authorization Code 加上 PKCE S256。Multipass 驗證已登記的 client、精確回呼網址、PKCE 參數及使用者密碼，成功後把瀏覽器導回 Console，再由 Console 用授權碼交換 Token。程式之間可使用已註冊的機密 client 執行 `client_credentials` 流程。
 
-正式環境需以實際 Console 的來源註冊 `OAUTH_CLIENTS`，例如指定其 HTTPS 來源加上 `/login` 作為回呼，並使用 Multipass 的帳號 CLI 建立管理員。Gateway 要以與 Multipass 簽章金鑰配對的公鑰設定 `AUTH_PUBLIC_KEY`，簽發者需與 Multipass 一致。服務端啟用 `ENFORCE_PERMISSIONS` 時，也要啟用 Gateway 的 Token 驗證，才能把已驗證的身分傳入服務。正式部署的步驟與範例見[部署指南](../GUIDE.md#panduan-deploy-untuk-client)。
+正式環境需以實際 Console 的來源註冊 `OAUTH_CLIENTS`，例如指定其 HTTPS 來源加上 `/login` 作為回呼，並使用 Multipass 的帳號 CLI 建立管理員。Gateway 要以與 Multipass 簽章金鑰配對的公鑰設定 `AUTH_PUBLIC_KEY`，簽發者需與 Multipass 一致。服務端啟用 `ENFORCE_PERMISSIONS` 時，也要啟用 Gateway 的 Token 驗證，才能把已驗證的身分傳入服務。[繁中正式部署步驟](guide-zh-TW.md#正式部署)
 
 Gateway 會移除外部請求自帶的 `x-user-*` 標頭，並從驗證過的 Token 產生服務信任的身分標頭。登入、Token 驗證與資源授權是各自獨立的檢查。本機示範的預設設定允許直接呼叫上方查詢範例。
 

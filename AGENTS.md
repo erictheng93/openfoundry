@@ -132,7 +132,8 @@ Three services are absent from its list entirely - svc-compass, svc-webhooks and
 The four seeds in `scripts/demo/` reuse the *first existing* ontology rather than creating their own, and none of them reads `ORG_RID` (only the unused `scripts/seed-common.sh` does).
 Running a second one therefore merges another industry's object types into the first ontology instead of switching industries; `start.sh --industry <name>` is the only correct switch, because it clears the three store JSONs first.
 
-Without `DATABASE_URL` every service uses its in-memory or `/tmp/openfoundry-data` store; that is the mode the demo is built for, and the only mode in which svc-admin's user and group routes work.
+Without `DATABASE_URL` services use their in-memory or `/tmp/openfoundry-data` stores.
+Root Docker Compose uses PostgreSQL but starts Sentinel without `DATABASE_URL`. Its monitors, executions, and notifications reset on restart. PostgreSQL Sentinel deployments need migration 017.
 `/tmp/openfoundry-data` is a fixed path with no env override, so two checkouts running at once share and overwrite it.
 
 Dev login is `admin` / `admin123` (see `DEV_USERS` in `services/svc-multipass/src/store/user-store.ts`); the `admin` / `admin123` and `developer` / `dev123` pairs also work as OAuth client credentials.
@@ -163,9 +164,7 @@ Several pages still pair a bodyless `fetch` with that header.
 Services serialize identifiers as `rid` while the console reads Foundry's `id`.
 `svc-admin` emits both for groups, but the mismatch is unfixed elsewhere, and a page whose row key is `undefined` fails silently rather than erroring.
 
-Setting `DATABASE_URL` swaps svc-admin onto `PgUserStore` / `PgGroupStore`, whose methods are async.
-Every user route, plus the group routes that create, read, list, delete a group and add or remove a single member (`groups.ts` `/admin/groups*` and `/admin/groups/:groupRid/members*` except the member list), still calls them synchronously and so 500s in that mode.
-The audit route, `GET /admin/groups/:groupRid/members` and all three `groupMembers` routes await their store calls and work in both modes.
+In the Docker demo the Admin Users list reads PostgreSQL. Multipass development login accounts live in memory, so a working demo login can coexist with an empty Users list.
 
 `app.css` declares `@layer blueprint, app`, but `main.tsx` imports Blueprint's stylesheets unlayered, and unlayered rules beat every layer no matter how specific the selector.
 A rule that has to override Blueprint therefore has to sit outside `@layer app`; the navbar override at the end of `app.css` is the worked example.
@@ -191,9 +190,7 @@ Build the tag from a lowercased `GITHUB_REPOSITORY`, never from `github.reposito
 
 ## The user guide
 
-`GUIDE.md` is the product's user guide, written in Indonesian and verified end to end against a running stack rather than from the code alone.
-Its closing "Batasan yang Diketahui" section is the current inventory of what is verified *not* to work (Network Graph edges, `/api/v2/search` without Postgres, Compass offline fallback, the `complete-service-job` invoice-id collision, the `VITE_API_URL` vs `VITE_API_BASE_URL` mismatch, and more).
-Read it before re-deriving any of that, and update it in the same change whenever one of those is fixed.
+Read the "已知限制" section in `docs/guide-zh-TW.md` before investigating documented Console, API, or deployment failures. Update the matching entry when fixing a known limitation.
 
 ## Maintaining this file
 

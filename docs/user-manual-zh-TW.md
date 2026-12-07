@@ -126,17 +126,25 @@ docker compose logs -f openfoundry
 
 | 頁面 | 用途與狀態 |
 | --- | --- |
-| Dashboard（`/`） | 檢視平台摘要並進入其他工作區。不同卡片依賴不同後端。 |
-| Datasets（`/datasets`） | 瀏覽資料集。此次在本機 PostgreSQL 示範環境中，清單 API 回傳 `500`。 |
-| Functions（`/functions`） | 瀏覽函式。此次在本機 PostgreSQL 示範環境中，清單 API 回傳 `500`。 |
+| Dashboard（`/`） | 檢視平台摘要並進入其他工作區。後端查詢失敗時，受影響的統計會顯示無法取得。 |
+| Sanocare (Live)（`/sanocare`） | 檢視已同步的 Kelava 資料，可手動重新整理。未同步時會顯示提示。如果重新整理失敗，頁面會標明上一次成功載入的資料。 |
+| Datasets（`/datasets`） | 瀏覽或建立資料集。病媒防治示範環境有五個預載資料集。 |
+| Workshop（`/workshop`） | 瀏覽病媒防治儀表板，搜尋工單，或進入 Widget Builder 編輯配置。 |
+| Code Workbook（`/workbook`） | 用 Markdown 撰寫筆記，並執行 SQL 或 JavaScript 儲存格。 |
+| Scenarios（`/scenarios`） | 從病媒防治資料建立頁面內的試算情境，並與建立當時的基準比較。 |
+| Functions（`/functions`） | 瀏覽並執行函式，可輸入 JSON 參數。病媒防治示範環境有三個預載函式。 |
 | Data Connection（`/data-connection`） | 查看連線與檔案匯入功能。儲存連線密鑰需要獨立配置，請見技術文件。 |
+| Data Lineage（`/lineage`） | 展示病媒防治的範例血緣圖。載入成功時會疊加 `pest-control` Ontology 的即時筆數。 |
+| Pipeline Builder（`/pipelines`） | 查看 Pipeline 定義及執行紀錄。執行物件型 Pipeline 時，第一個來源須填物件類型的 API 名稱，例如 `Invoice`。部分預載範例使用 `invoices` 等別名。 |
 | Network Graph（`/graph`） | 每種物件類型最多載入 100 筆，並查詢每個物件與連結類型的第一頁關聯。若 Gateway 回傳 `429`，畫面會保留已載入的連線並顯示提示。 |
 | Scenarios（`/scenarios`） | 試算情境僅保留在當前頁面。非病媒防治環境可能顯示內建範例資料。 |
-| Notifications（`/notifications`）、Monitors（`/monitors`） | 由 Sentinel 提供。通知清單可依嚴重程度和已讀狀態篩選。示範環境的通知和監控設定會在服務重啟時清空。 |
-| Compass、Webhooks | 根目錄 Compose 未啟動對應後端。Compass 可能顯示離線範例。 |
-| Users、Groups、Audit Log | 管理功能受登入、資料庫和權限配置影響。現有 PostgreSQL 模式下，部分使用者和群組操作有已知問題。 |
+| Notifications（`/notifications`）、Monitors（`/monitors`） | 由 Sentinel 提供。通知可依嚴重程度和已讀狀態篩選、分頁瀏覽，並標為已讀。示範環境的通知和監控設定會在服務重啟時清空。 |
+| Webhooks（`/webhooks`） | 管理 Webhook，展開項目可查詢投遞紀錄。根目錄 Compose 使用 PostgreSQL 保存設定及投遞紀錄。 |
+| Compass（`/compass`） | 瀏覽、搜尋及管理已登記的資源。示範目錄從空清單開始，建立的目錄項目會在服務重啟時清空。 |
+| Users、Groups | 分頁查看或編輯使用者資料、建立群組及管理成員。登入憑證由 Multipass 管理。 |
+| Audit Log（`/admin/audit`） | 逐頁查看 PostgreSQL 已記錄的稽核事件，可依動作、使用者及 UTC 日期範圍篩選。 |
 
-更多功能限制請參閱[原始指南的已知限制](../GUIDE.md#batasan-yang-diketahui)。
+更多 Console 操作與排查資訊請參閱[繁體中文完整指南](guide-zh-TW.md)及其[已知限制](guide-zh-TW.md#已知限制)。
 
 ## 5. 日常操作與排錯
 

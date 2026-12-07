@@ -11,9 +11,9 @@
 
 OpenFoundry implements a subset of Palantir Foundry's APIs for local development, testing, and demos. It includes a Vite console and a pest control demo ontology.
 
-See the [user guide](GUIDE.md) for workflows and [known limitations](GUIDE.md#batasan-yang-diketahui).
+See the Traditional Chinese [user guide](docs/guide-zh-TW.md) for workflows and [known limitations](docs/guide-zh-TW.md#已知限制).
 
-繁體中文文件：[使用手冊](docs/user-manual-zh-TW.md) · [技術文件](docs/technical-guide-zh-TW.md) · [Foundry 權限模型對照](docs/foundry-fidelity-zh-TW.md)
+繁體中文文件：[完整指南](docs/guide-zh-TW.md) · [使用手冊](docs/user-manual-zh-TW.md) · [技術文件](docs/technical-guide-zh-TW.md) · [Foundry 權限模型對照](docs/foundry-fidelity-zh-TW.md)
 
 ---
 
@@ -50,7 +50,7 @@ bash start.sh --reseed
 
 ## Local Docker Demo
 
-Docker Compose starts the console and ten backend services in one container and PostgreSQL in a second container. Docker Desktop or Docker Engine with the Compose plugin is sufficient.
+Docker Compose starts the console and twelve backend services in one container and PostgreSQL in a second container. Docker Desktop or Docker Engine with the Compose plugin is sufficient.
 
 Add these settings to `.env` in the repository root. If the file already exists, edit it in place.
 
@@ -69,7 +69,7 @@ docker compose logs -f openfoundry
 
 When the console is ready, open [http://localhost:3000](http://localhost:3000), select **Login with OAuth**, and sign in with `admin` / `admin123`. Use `localhost` in the browser because the demo OAuth client registers the exact callback `http://localhost:3000/login`.
 
-An **Unknown application** error means Multipass could not find the OAuth client. Check the demo settings above and rerun Compose to apply them. For production sign-in, follow the [deployment guide](GUIDE.md#panduan-deploy-untuk-client) to register the OAuth client and create an administrator account.
+An **Unknown application** error means Multipass could not find the OAuth client. Check the demo settings above and rerun Compose to apply them. For production sign-in, follow the [deployment guide](docs/guide-zh-TW.md#正式部署) to register the OAuth client and create an administrator account.
 
 For AIP Chat with an external model, set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env` and rerun Compose.
 
@@ -92,7 +92,7 @@ docker compose up --build -d
 
 | Category | What Works |
 |----------|-----------|
-| **Backend Services** | 10 services in the root Compose demo, including Sentinel for notifications and monitors. |
+| **Backend Services** | 12 services in the root Compose demo, including Compass, Sentinel, and Webhooks. |
 | **Pest Control Ontology** | 47 objects across 7 types, including Customer, Technician, and ServiceJob |
 | **SearchJsonQueryV2** | 13 filter operators (eq, gt, lt, gte, lte, isNull, contains, startsWith, and, or, not, prefix, anyTerm) |
 | **ObjectSet loadObjects** | 7 ObjectSet types (base, filter, union, intersect, subtract, searchAround, staticSet) |
@@ -102,7 +102,7 @@ docker compose up --build -d
 | **Linked Objects** | 8 link types with linked object navigation via searchAround |
 | **AIP Chat** | Multi-turn chat with smart mock LLM that understands the ontology |
 | **Workshop** | Operational dashboard with live object counts and status |
-| **Compass** | Resource tree browser backed by separately started `svc-compass` |
+| **Compass** | Browse and manage resources registered in Compass. Demo entries are held in memory until the service restarts. |
 | **Pipeline Builder** | 5 pre-built pipelines with DAG visualization |
 | **Datasets** | 5 seeded datasets with branch and file management |
 | **Connectivity** | API routes for connections, JDBC drivers, and imports |
@@ -216,7 +216,7 @@ GET    /api/v2/datasets/:rid/branches                  List branches
 
 ```
 GET    /api/v2/functions                               List functions
-POST   /api/v2/functions/:apiName/execute              Execute function
+POST   /api/v2/functions/:functionRid/execute          Execute function with optional JSON arguments
 ```
 
 ### Compass (Resource Navigation)
