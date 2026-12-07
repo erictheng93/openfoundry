@@ -13,6 +13,8 @@ OpenFoundry implements a subset of Palantir Foundry's APIs for local development
 
 See the [user guide](GUIDE.md) for workflows and [known limitations](GUIDE.md#batasan-yang-diketahui).
 
+繁體中文文件：[使用手冊](docs/user-manual-zh-TW.md) · [技術文件](docs/technical-guide-zh-TW.md) · [Foundry 權限模型對照](docs/foundry-fidelity-zh-TW.md)
+
 ---
 
 ## Quick Start
@@ -48,7 +50,7 @@ bash start.sh --reseed
 
 ## Local Docker Demo
 
-Docker Compose starts the console and nine backend services in one container and PostgreSQL in a second container. Docker Desktop or Docker Engine with the Compose plugin is sufficient.
+Docker Compose starts the console and ten backend services in one container and PostgreSQL in a second container. Docker Desktop or Docker Engine with the Compose plugin is sufficient.
 
 Add these settings to `.env` in the repository root. If the file already exists, edit it in place.
 
@@ -90,7 +92,7 @@ docker compose up --build -d
 
 | Category | What Works |
 |----------|-----------|
-| **Backend Services** | 9 services in the root Compose demo. `start.sh` also starts Sentinel. |
+| **Backend Services** | 10 services in the root Compose demo, including Sentinel for notifications and monitors. |
 | **Pest Control Ontology** | 47 objects across 7 types, including Customer, Technician, and ServiceJob |
 | **SearchJsonQueryV2** | 13 filter operators (eq, gt, lt, gte, lte, isNull, contains, startsWith, and, or, not, prefix, anyTerm) |
 | **ObjectSet loadObjects** | 7 ObjectSet types (base, filter, union, intersect, subtract, searchAround, staticSet) |
@@ -133,7 +135,7 @@ docker compose up --build -d
               |   :8088    |  |   :8091    |  |   :8092    |
               +------------+  +------------+  +------------+
 
-   Sentinel is started by start.sh.
+   The root Compose demo uses Sentinel's in-memory stores.
    Services with PostgreSQL stores use them when DATABASE_URL is set.
 ```
 
