@@ -34,20 +34,20 @@ bash start.sh
 | --- | --- | --- | --- |
 | Console（React／Vite） | 3000 | 啟動 | 啟動 |
 | Gateway、Ontology、Objects、Actions、Multipass、Datasets | 8080–8085，按所列順序 | 啟動 | 啟動 |
-| Compass | 8086 | 另外啟動 | 啟動，採用記憶體儲存 |
+| Compass | 8086 | 需列入 `OPENFOUNDRY_SERVICES` | 啟動，採用記憶體儲存 |
 | Admin、Functions | 8087、8088 | 啟動 | 啟動 |
-| Webhooks | 8089 | 另外啟動 | 啟動 |
-| Media | 8090 | 另外啟動 | 另外啟動 |
-| Sentinel | 8091 | 啟動，啟動摘要未檢查此埠 | 啟動，採用記憶體儲存 |
+| Webhooks | 8089 | 需列入 `OPENFOUNDRY_SERVICES` | 啟動 |
+| Media | 8090 | 需列入 `OPENFOUNDRY_SERVICES` | 另外啟動 |
+| Sentinel | 8091 | 啟動 | 啟動，採用記憶體儲存 |
 | AIP | 8092 | 啟動 | 啟動 |
 | PostgreSQL | 容器 5432，主機預設 5434 | Docker 可用時嘗試啟動 | 啟動 |
 
-以 `start.sh` 啟動時，可按需要在 Bash 額外啟動下列服務。服務未啟動時，Gateway 的 `/api/v2/compass/*`、`/api/v2/webhooks*` 或 `/api/v2/media*` 請求可能回傳 `502`。
+根目錄 Compose 的每個服務約佔 100 MB。在 `.env` 設定 `OPENFOUNDRY_SERVICES` 可只啟動列出的服務，例如 `OPENFOUNDRY_SERVICES=gateway ontology objects actions multipass admin`。初始化資料需要 `ontology`，Console 登入需要 `multipass`，未列出的服務經 Gateway 存取時回傳 `502`。`start.sh` 也讀取 `OPENFOUNDRY_SERVICES`。它預設不監看原始碼，需要熱重載的服務請列在 `OPENFOUNDRY_WATCH`，例如 `OPENFOUNDRY_WATCH="ontology objects"`；設為 `all` 會監看全部服務，每個服務約多佔 50 MB。
+
+`start.sh` 預設不啟動 Compass、Webhooks 和 Media。需要時請在 `OPENFOUNDRY_SERVICES` 列出全部要啟動的服務。服務未啟動時，Gateway 的 `/api/v2/compass/*`、`/api/v2/webhooks*` 或 `/api/v2/media*` 請求會回傳 `502`。`start.sh` 不會終止占用 `8089–8091` 的舊程序，重新啟動前請自行確認這些埠已釋放。
 
 ```bash
-pnpm --filter @openfoundry/svc-compass run dev &
-pnpm --filter @openfoundry/svc-webhooks run dev &
-pnpm --filter @openfoundry/svc-media run dev &
+OPENFOUNDRY_SERVICES="gateway ontology objects actions multipass datasets compass admin functions webhooks media sentinel aip" bash start.sh
 ```
 
 Console 透過 Gateway 存取後端。根目錄 Compose 的 Vite 開發伺服器代理 `/api` 和 `/multipass`，並可透過 `GATEWAY_HOST_PORT` 和 `POSTGRES_HOST_PORT` 調整主機埠。服務的責任、儲存方式及查詢範例見[技術文件](technical-guide-zh-TW.md#執行架構)。
@@ -349,11 +349,11 @@ v1 的物件搜尋使用 `{"type":"<variant>","field":"<property>","value":...}`
 - **Network Graph** 每組來源物件和連結類型只讀取第一頁關聯，因此圖上可能只顯示部分連線。
 - **Pipelines** 部分病媒防治範例使用 `invoices` 等別名。執行物件型 Pipeline 時，第一個來源須使用物件類型的 API 名稱，例如 `Invoice`。
 - **Search everything...** 需要 PostgreSQL。未設定 `DATABASE_URL` 時，`GET /api/v2/search` 回傳 `500`。
-- **Compass** 顯示已在 Compass 登記的資源。示範目錄從空清單開始，登記的項目會在服務重啟時清空。使用 `start.sh` 時需另外啟動 `svc-compass`。
+- **Compass** 顯示已在 Compass 登記的資源。示範目錄從空清單開始，登記的項目會在服務重啟時清空。使用 `start.sh` 時需在 `OPENFOUNDRY_SERVICES` 列入 `compass`。
 - **Monitors** 由 Console 建立的監控不含 effect，可透過 API 新增 effect。Sentinel 自動檢查排程監控，Event 和 Condition 需透過 API 觸發。
 - 未知路徑會顯示空白頁面，例如已移除的 `/pest-control`。
 - **Scenarios** 需要病媒防治 Ontology。試算結果只保留在目前頁面。
-- **Webhooks** 在 `start.sh` 模式需另外啟動 `svc-webhooks`。根目錄 Compose 已包含該服務。
+- **Webhooks** 在 `start.sh` 模式需在 `OPENFOUNDRY_SERVICES` 列入 `webhooks`。根目錄 Compose 已包含該服務。
 
 ### 資料與部署
 

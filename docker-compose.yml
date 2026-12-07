@@ -18,6 +18,7 @@ services:
       test: ["CMD-SHELL", "pg_isready -U openfoundry"]
       interval: 5s
       retries: 5
+    restart: unless-stopped
 
   openfoundry:
     build: .
@@ -39,6 +40,7 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - DATABASE_URL=postgresql://openfoundry:openfoundry_dev@postgres:5432/openfoundry
       - VITE_API_URL=
+      - OPENFOUNDRY_SERVICES=${OPENFOUNDRY_SERVICES:-}
     depends_on:
       postgres:
         condition: service_healthy

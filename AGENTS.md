@@ -9,7 +9,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 `pnpm run build` is green (49/49), as is `typecheck` (45/45). Keep it that way.
 Run `npx turbo run build --continue` to see every failure at once; plain `build` stops at the first.
 
-`pnpm run lint` is a real check now: it runs `eslint .` directly over all 632 `.ts`/`.tsx`/`.mts`
+`pnpm run lint` is a real check now: it runs `eslint .` directly over all 645 `.ts`/`.tsx`/`.mts`
 files in the repo, not `turbo run lint`. There is no per-package `lint` script and no per-package
 eslint config on purpose - one root `eslint.config.mjs` means no package can silently opt out,
 which is exactly how this task's predecessor reported 21/21 green while checking zero files.
@@ -126,8 +126,9 @@ The proxy must not forward the incoming `Content-Length`: the body is re-seriali
 ## Running the console end to end
 
 `bash start.sh` boots ten services plus the console on :3000, but it first kills whatever holds ports 8080-8088, 8092 and 3000 - check those are yours before running it.
-It never checks :8091, where svc-sentinel actually listens.
-Three services are absent from its list entirely - svc-compass, svc-webhooks and svc-media - so `/api/v2/compass/*`, `/api/v2/webhooks*` and `/api/v2/media*` answer 502 and their console pages never load until you start them yourself.
+It never kills :8089-8091 (webhooks, media, sentinel), so a leftover process there survives a restart, and its port-kill step needs `lsof`, which Git Bash on Windows lacks.
+Both `start.sh` and the Docker entrypoint run each service as one `node --import tsx` process (~100 MB) and take `OPENFOUNDRY_SERVICES`; `start.sh` also takes `OPENFOUNDRY_WATCH` for hot reload, and the image has no source mount, so watching there is pointless.
+svc-compass, svc-webhooks and svc-media are known to `start.sh` but not in its default list, so `/api/v2/compass/*`, `/api/v2/webhooks*` and `/api/v2/media*` answer 502 and their console pages never load unless you name them in `OPENFOUNDRY_SERVICES`.
 
 The four seeds in `scripts/demo/` reuse the *first existing* ontology rather than creating their own, and none of them reads `ORG_RID` (only the unused `scripts/seed-common.sh` does).
 Running a second one therefore merges another industry's object types into the first ontology instead of switching industries; `start.sh --industry <name>` is the only correct switch, because it clears the three store JSONs first.
@@ -185,7 +186,7 @@ Those addresses are live infrastructure and must never be committed to this publ
 Workflows trigger on `master`, the default branch. They previously listened on `main`, which has never existed here, so nothing ever ran.
 `docker.yml` publishes 12 images to ghcr.io on push to `master` and on `v*` tags, and also accepts `workflow_dispatch`, so image-build changes can be proven on a branch instead of only after a merge.
 Build the tag from a lowercased `GITHUB_REPOSITORY`, never from `github.repository` directly: the owner login is `Przyval`, and ghcr.io rejects any uppercase letter in a repository name.
-`Dockerfile.service` selects turbo packages by package name (`@openfoundry/${SERVICE}`), not by the `services/` directory name; the other `${SERVICE}` uses in that file are filesystem paths and stay bare.
+`deploy/docker/Dockerfile.service` selects turbo packages by package name (`@openfoundry/${SERVICE}`), not by the `services/` directory name; the other `${SERVICE}` uses in that file are filesystem paths and stay bare.
 `release.yml` publishes nothing: the repo has no Actions secrets at all, so `NPM_TOKEN` is empty and `changeset publish` fails with ENEEDAUTH on every push.
 
 ## The user guide

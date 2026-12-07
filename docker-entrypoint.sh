@@ -37,22 +37,38 @@ fi
 # Start backend services using pnpm
 echo ""
 echo "-> Starting backend services..."
-SERVICES=(svc-ontology svc-objects svc-multipass svc-admin svc-actions svc-datasets svc-compass svc-functions svc-aip svc-webhooks svc-sentinel svc-gateway)
+declare -A PORT_OF=(
+  [gateway]=8080 [ontology]=8081 [objects]=8082 [actions]=8083 [multipass]=8084
+  [datasets]=8085 [compass]=8086 [admin]=8087 [functions]=8088 [webhooks]=8089
+  [sentinel]=8091 [aip]=8092
+)
+# OPENFOUNDRY_SERVICES picks which services start, e.g. "gateway ontology objects multipass".
+# Each one costs ~100 MB; unset starts all 12. Gateway routes to an absent service fail.
+read -ra NAMES <<< "${OPENFOUNDRY_SERVICES:-gateway ontology objects actions multipass datasets compass admin functions webhooks sentinel aip}"
+for name in "${NAMES[@]}"; do
+  if [ -z "${PORT_OF[$name]:-}" ]; then
+    echo "** Unknown service in OPENFOUNDRY_SERVICES: $name" >&2
+    exit 1
+  fi
+done
+SERVICES=("${NAMES[@]/#/svc-}")
 for svc in "${SERVICES[@]}"; do
   (
     # Keep the demo's monitors, execution history, and notifications in memory.
     if [ "$svc" = svc-sentinel ]; then
       unset DATABASE_URL
     fi
-    exec pnpm --filter "@openfoundry/${svc}" run dev
+    # ponytail: one node per service instead of pnpm -> tsx watch -> node; the image has
+    # no source mount, so watch never fired. Next step down: build dist and run node dist/index.js.
+    cd "$ROOT/services/$svc" && exec node --import tsx src/index.ts
   ) > "/tmp/${svc}.log" 2>&1 &
   echo "   $svc starting..."
 done
 
 echo "-> Waiting for services to boot..."
 
-PORTS=(8080 8081 8082 8083 8084 8085 8086 8087 8088 8089 8091 8092)
-NAMES=(gateway ontology objects actions multipass datasets compass admin functions webhooks sentinel aip)
+PORTS=()
+for name in "${NAMES[@]}"; do PORTS+=("${PORT_OF[$name]}"); done
 deadline=$((SECONDS + 90))
 wait_for_health() {
   local port="$1"
@@ -117,7 +133,7 @@ fi
 echo ""
 echo "-> Starting frontend..."
 > /tmp/vite.log
-(cd "$ROOT/apps/app-console" && pnpm exec vite --host 0.0.0.0 --port 3000 >> "/tmp/vite.log" 2>&1) &
+(cd "$ROOT/apps/app-console" && exec node_modules/.bin/vite --host 0.0.0.0 --port 3000 >> "/tmp/vite.log" 2>&1) &
 sleep 5
 
 echo ""

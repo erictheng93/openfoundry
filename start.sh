@@ -113,30 +113,48 @@ if [ -s /tmp/openfoundry-data/object-store.json ] && ! node -e \
   rm -f /tmp/openfoundry-data/link-store.json
 fi
 
-# Start backend services using pnpm (resolves workspace deps correctly)
+declare -A PORT_OF=(
+  [gateway]=8080 [ontology]=8081 [objects]=8082 [actions]=8083 [multipass]=8084
+  [datasets]=8085 [compass]=8086 [admin]=8087 [functions]=8088 [webhooks]=8089
+  [media]=8090 [sentinel]=8091 [aip]=8092
+)
+# OPENFOUNDRY_SERVICES picks which services start (~100 MB each).
+# OPENFOUNDRY_WATCH lists the ones to hot-reload (~150 MB each), or "all"; the rest run without a watcher.
+read -ra NAMES <<< "${OPENFOUNDRY_SERVICES:-gateway ontology objects actions multipass datasets admin functions aip sentinel}"
+WATCH=" ${OPENFOUNDRY_WATCH:-} "
+for name in "${NAMES[@]}"; do
+  if [ -z "${PORT_OF[$name]:-}" ]; then
+    echo "Error: unknown service in OPENFOUNDRY_SERVICES: $name"
+    echo "Valid: ${!PORT_OF[*]}"
+    exit 1
+  fi
+done
+SERVICES=("${NAMES[@]/#/svc-}")
+
 echo "→ Starting backend services..."
-SERVICES=(svc-ontology svc-objects svc-multipass svc-admin svc-actions svc-datasets svc-functions svc-aip svc-sentinel svc-gateway)
-for svc in "${SERVICES[@]}"; do
-  > "/tmp/${svc}.log"
-  pnpm --filter "@openfoundry/${svc}" run dev >> "/tmp/${svc}.log" 2>&1 &
-  echo "  $svc starting..."
+for name in "${NAMES[@]}"; do
+  svc="svc-$name"
+  watch=()
+  if [ "$WATCH" = " all " ] || [[ "$WATCH" == *" $name "* ]]; then watch=(--watch); fi
+  # ponytail: plain node instead of pnpm -> tsx watch -> node, one process per service.
+  (cd "$ROOT/services/$svc" && exec node "${watch[@]}" --import tsx src/index.ts) > "/tmp/${svc}.log" 2>&1 &
+  echo "  $svc starting...${watch:+ (watch)}"
 done
 
 echo "→ Waiting for services to boot..."
-sleep 12
+deadline=$((SECONDS + 90))
 
 # Check services
 echo ""
 echo "→ Service status:"
-PORTS=(8080 8081 8082 8083 8084 8085 8087 8088 8092)
-NAMES=(gateway ontology objects actions multipass datasets admin functions aip)
 ALL_OK=true
-for i in "${!PORTS[@]}"; do
-  port="${PORTS[$i]}"
-  name="${NAMES[$i]}"
-  pid=$(lsof -i :$port -sTCP:LISTEN -t 2>/dev/null | head -1)
-  if [ -n "$pid" ]; then
-    printf "  ✓ svc-%-12s :%-5s (PID %s)\n" "$name" "$port" "$pid"
+for name in "${NAMES[@]}"; do
+  port="${PORT_OF[$name]}"
+  until curl --max-time 2 -fsS "http://localhost:${port}/status/health" >/dev/null 2>&1 || (( SECONDS >= deadline )); do
+    sleep 1
+  done
+  if curl --max-time 2 -fsS "http://localhost:${port}/status/health" >/dev/null 2>&1; then
+    printf "  ✓ svc-%-12s :%s\n" "$name" "$port"
   else
     printf "  ✗ svc-%-12s :%-5s FAILED — check /tmp/svc-%s.log\n" "$name" "$port" "$name"
     ALL_OK=false
@@ -216,11 +234,13 @@ fi
 echo ""
 echo "→ Starting frontend..."
 > /tmp/vite.log
-(cd "$ROOT/apps/app-console" && pnpm exec vite --port 3000 >> "/tmp/vite.log" 2>&1) &
-sleep 5
-pid=$(lsof -i :3000 -sTCP:LISTEN -t 2>/dev/null | head -1)
-if [ -n "$pid" ]; then
-  echo "  ✓ Frontend   :3000  (PID $pid)"
+(cd "$ROOT/apps/app-console" && exec node node_modules/vite/bin/vite.js --port 3000 >> "/tmp/vite.log" 2>&1) &
+deadline=$((SECONDS + 30))
+until curl --max-time 2 -fsS -o /dev/null http://localhost:3000 2>/dev/null || (( SECONDS >= deadline )); do
+  sleep 1
+done
+if curl --max-time 2 -fsS -o /dev/null http://localhost:3000 2>/dev/null; then
+  echo "  ✓ Frontend   :3000"
 else
   echo "  ✗ Frontend   :3000  FAILED — check /tmp/vite.log"
 fi
