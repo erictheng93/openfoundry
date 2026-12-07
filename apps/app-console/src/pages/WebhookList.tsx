@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import {
   Button,
+  Callout,
   Card,
   Collapse,
   Dialog,
@@ -17,7 +18,9 @@ import {
   Tag,
 } from "@blueprintjs/core";
 import PageHeader from "../components/PageHeader";
+import PaginationControls from "../components/PaginationControls";
 import { useApi } from "../hooks/useApi";
+import { apiErrorMessage } from "../lib/apiError";
 import { API_BASE_URL } from "../config";
 
 /* ------------------------------------------------------------------ */
@@ -25,11 +28,11 @@ import { API_BASE_URL } from "../config";
 /* ------------------------------------------------------------------ */
 
 interface WebhookDelivery {
-  id: string;
-  timestamp: string;
-  statusCode: number;
-  success: boolean;
-  durationMs: number;
+  rid: string;
+  createdAt: string;
+  statusCode?: number;
+  status: "PENDING" | "DELIVERED" | "FAILED";
+  attempts: number;
 }
 
 interface Webhook {
@@ -40,11 +43,11 @@ interface Webhook {
   status: "ACTIVE" | "PAUSED" | "FAILED";
   secret?: string;
   createdAt: string;
-  recentDeliveries?: WebhookDelivery[];
 }
 
-interface WebhookListResponse {
-  data: Webhook[];
+interface ListResponse<T> {
+  data: T[];
+  nextPageToken?: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -68,9 +71,88 @@ function statusIntent(status: string): Intent {
 /*  Component                                                          */
 /* ------------------------------------------------------------------ */
 
+function DeliveryHistory({ webhookRid }: { webhookRid: string }) {
+  const [pageTokens, setPageTokens] = useState<string[]>([]);
+  const pageToken = pageTokens.at(-1);
+  const { data, loading: deliveriesLoading, error: deliveriesError } =
+    useApi<ListResponse<WebhookDelivery>>(
+      `/api/v2/webhooks/${encodeURIComponent(webhookRid)}/deliveries${pageToken ? `?pageToken=${encodeURIComponent(pageToken)}` : ""}`,
+    );
+  const deliveries = data?.data ?? [];
+  const nextPageToken = data?.nextPageToken;
+
+  return (
+    <div style={{ marginTop: 12 }}>
+      <h5 style={{ margin: "0 0 8px" }}>Delivery History</h5>
+      {deliveriesLoading ? (
+        <Spinner size={24} />
+      ) : deliveriesError ? (
+        <Callout intent="danger" title="Could not load deliveries">{deliveriesError.message}</Callout>
+      ) : deliveries.length === 0 ? (
+        <p style={{ color: "#5c7080", fontSize: "0.85rem" }}>
+          No deliveries recorded yet.
+        </p>
+      ) : (
+        <HTMLTable
+          bordered
+          compact
+          striped
+          style={{ width: "100%" }}
+        >
+          <thead>
+            <tr>
+              <th>Timestamp</th>
+              <th>Status</th>
+              <th>HTTP Code</th>
+              <th>Attempts</th>
+            </tr>
+          </thead>
+          <tbody>
+            {deliveries.map((d) => (
+              <tr key={d.rid}>
+                <td style={{ fontSize: "0.85rem" }}>
+                  {new Date(d.createdAt).toLocaleString()}
+                </td>
+                <td>
+                  <Tag
+                    minimal
+                    intent={
+                      d.status === "DELIVERED" ? Intent.SUCCESS : statusIntent(d.status)
+                    }
+                  >
+                    {d.status}
+                  </Tag>
+                </td>
+                <td>{d.statusCode ?? "—"}</td>
+                <td>{d.attempts}</td>
+              </tr>
+            ))}
+          </tbody>
+        </HTMLTable>
+      )}
+      {!deliveriesLoading && !deliveriesError && (pageToken || nextPageToken) && (
+        <PaginationControls
+          hasPrevious={!!pageToken}
+          hasNext={!!nextPageToken}
+          onPrevious={() => setPageTokens((tokens) => tokens.slice(0, -1))}
+          onNext={() => {
+            if (nextPageToken) setPageTokens((tokens) => [...tokens, nextPageToken]);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 export default function WebhookList() {
-  const { data, loading, refetch } = useApi<WebhookListResponse>("/api/v2/webhooks");
+  const [pageTokens, setPageTokens] = useState<string[]>([]);
+  const pageToken = pageTokens.at(-1);
+  const { data, loading, error, refetch } = useApi<ListResponse<Webhook>>(
+    `/api/v2/webhooks${pageToken ? `?pageToken=${encodeURIComponent(pageToken)}` : ""}`,
+  );
   const [expandedRid, setExpandedRid] = useState<string | null>(null);
+  const [changing, setChanging] = useState(false);
+  const [actionError, setActionError] = useState<{ title: string; detail: string } | null>(null);
 
   // Create dialog state
   const [createOpen, setCreateOpen] = useState(false);
@@ -78,56 +160,71 @@ export default function WebhookList() {
   const [newUrl, setNewUrl] = useState("");
   const [newEvents, setNewEvents] = useState("");
   const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
 
   const webhooks = data?.data ?? [];
+  const nextPageToken = data?.nextPageToken;
 
   const handleCreate = useCallback(async () => {
     setCreating(true);
+    setCreateError(null);
     try {
-      await fetch(`${API_BASE_URL}/api/v2/webhooks`, {
+      const response = await fetch(`${API_BASE_URL}/api/v2/webhooks`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: newName,
-          url: newUrl,
+          name: newName.trim(),
+          url: newUrl.trim(),
           events: newEvents
             .split(",")
             .map((e) => e.trim())
             .filter(Boolean),
         }),
       });
+      if (!response.ok) {
+        setCreateError(await apiErrorMessage(response));
+        return;
+      }
       setCreateOpen(false);
       setNewName("");
       setNewUrl("");
       setNewEvents("");
-      refetch();
+      if (pageToken) setPageTokens([]);
+      else refetch();
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : String(err));
     } finally {
       setCreating(false);
     }
-  }, [newName, newUrl, newEvents, refetch]);
+  }, [newName, newUrl, newEvents, pageToken, refetch]);
 
-  const handleDelete = useCallback(
-    async (rid: string) => {
-      await fetch(`${API_BASE_URL}/api/v2/webhooks/${rid}`, {
-        method: "DELETE",
+  const changeWebhook = async (webhook: Webhook, method: "PUT" | "DELETE") => {
+    setActionError(null);
+    setChanging(true);
+    const removing = method === "DELETE";
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/v2/webhooks/${encodeURIComponent(webhook.rid)}`,
+        removing ? { method } : {
+          method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: webhook.status === "ACTIVE" ? "PAUSED" : "ACTIVE" }),
+        },
+      );
+      if (!response.ok) throw new Error(await apiErrorMessage(response));
+      if (removing && pageToken && webhooks.length === 1) {
+        setPageTokens((tokens) => tokens.slice(0, -1));
+      } else {
+        refetch();
+      }
+    } catch (cause) {
+      setActionError({
+        title: removing ? "Could not delete webhook" : "Could not update webhook",
+        detail: cause instanceof Error ? cause.message : String(cause),
       });
-      refetch();
-    },
-    [refetch],
-  );
-
-  const handleToggleStatus = useCallback(
-    async (webhook: Webhook) => {
-      const newStatus = webhook.status === "ACTIVE" ? "PAUSED" : "ACTIVE";
-      await fetch(`${API_BASE_URL}/api/v2/webhooks/${webhook.rid}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: newStatus }),
-      });
-      refetch();
-    },
-    [refetch],
-  );
+    } finally {
+      setChanging(false);
+    }
+  };
 
   return (
     <>
@@ -144,8 +241,11 @@ export default function WebhookList() {
       />
 
       {/* Content */}
+      {actionError && <Callout intent="danger" title={actionError.title}>{actionError.detail}</Callout>}
       {loading ? (
         <Spinner size={40} />
+      ) : error ? (
+        <Callout intent="danger" title="Could not load webhooks">{error.message}</Callout>
       ) : webhooks.length === 0 ? (
         <NonIdealState
           icon="globe-network"
@@ -164,7 +264,6 @@ export default function WebhookList() {
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {webhooks.map((wh) => {
             const isExpanded = expandedRid === wh.rid;
-            const deliveries = wh.recentDeliveries ?? [];
 
             return (
               <Card
@@ -193,8 +292,10 @@ export default function WebhookList() {
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <Switch
+                      aria-label={`Enable ${wh.name}`}
+                      disabled={changing}
                       checked={wh.status === "ACTIVE"}
-                      onChange={() => handleToggleStatus(wh)}
+                      onChange={() => void changeWebhook(wh, "PUT")}
                       innerLabel="off"
                       innerLabelChecked="on"
                       style={{ marginBottom: 0 }}
@@ -203,6 +304,7 @@ export default function WebhookList() {
                       minimal
                       small
                       icon={isExpanded ? "chevron-up" : "chevron-down"}
+                      aria-label={isExpanded ? "Hide deliveries" : "Show deliveries"}
                       onClick={() =>
                         setExpandedRid(isExpanded ? null : wh.rid)
                       }
@@ -211,8 +313,10 @@ export default function WebhookList() {
                       minimal
                       small
                       icon="trash"
+                      aria-label={`Delete ${wh.name}`}
+                      disabled={changing}
                       intent={Intent.DANGER}
-                      onClick={() => handleDelete(wh.rid)}
+                      onClick={() => void changeWebhook(wh, "DELETE")}
                     />
                   </div>
                 </div>
@@ -228,51 +332,7 @@ export default function WebhookList() {
 
                 {/* Delivery History */}
                 <Collapse isOpen={isExpanded}>
-                  <div style={{ marginTop: 12 }}>
-                    <h5 style={{ margin: "0 0 8px" }}>Recent Deliveries</h5>
-                    {deliveries.length === 0 ? (
-                      <p style={{ color: "#5c7080", fontSize: "0.85rem" }}>
-                        No deliveries recorded yet.
-                      </p>
-                    ) : (
-                      <HTMLTable
-                        bordered
-                        compact
-                        striped
-                        style={{ width: "100%" }}
-                      >
-                        <thead>
-                          <tr>
-                            <th>Timestamp</th>
-                            <th>Status</th>
-                            <th>HTTP Code</th>
-                            <th>Duration</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {deliveries.map((d) => (
-                            <tr key={d.id}>
-                              <td style={{ fontSize: "0.85rem" }}>
-                                {new Date(d.timestamp).toLocaleString()}
-                              </td>
-                              <td>
-                                <Tag
-                                  minimal
-                                  intent={
-                                    d.success ? Intent.SUCCESS : Intent.DANGER
-                                  }
-                                >
-                                  {d.success ? "OK" : "FAILED"}
-                                </Tag>
-                              </td>
-                              <td>{d.statusCode}</td>
-                              <td>{d.durationMs}ms</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </HTMLTable>
-                    )}
-                  </div>
+                  {isExpanded && <DeliveryHistory webhookRid={wh.rid} />}
                 </Collapse>
 
                 <div
@@ -291,13 +351,25 @@ export default function WebhookList() {
         </div>
       )}
 
+      {!loading && !error && (pageToken || nextPageToken) && (
+        <PaginationControls
+          hasPrevious={!!pageToken}
+          hasNext={!!nextPageToken}
+          onPrevious={() => setPageTokens((tokens) => tokens.slice(0, -1))}
+          onNext={() => {
+            if (nextPageToken) setPageTokens((tokens) => [...tokens, nextPageToken]);
+          }}
+        />
+      )}
+
       {/* Create Webhook Dialog */}
       <Dialog
         isOpen={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={() => { setCreateOpen(false); setCreateError(null); }}
         title="Create Webhook"
       >
         <DialogBody>
+          {createError && <Callout intent="danger" title="Could not create webhook">{createError}</Callout>}
           <FormGroup label="Name" labelFor="wh-name">
             <InputGroup
               id="wh-name"
@@ -309,6 +381,7 @@ export default function WebhookList() {
           <FormGroup label="URL" labelFor="wh-url">
             <InputGroup
               id="wh-url"
+              type="url"
               placeholder="https://example.com/hook"
               value={newUrl}
               onChange={(e) => setNewUrl(e.target.value)}
@@ -330,12 +403,12 @@ export default function WebhookList() {
         <DialogFooter
           actions={
             <>
-              <Button text="Cancel" onClick={() => setCreateOpen(false)} />
+              <Button text="Cancel" onClick={() => { setCreateOpen(false); setCreateError(null); }} />
               <Button
                 intent={Intent.PRIMARY}
                 text="Create"
                 loading={creating}
-                disabled={!newName || !newUrl}
+                disabled={!newName.trim() || !newUrl.trim()}
                 onClick={handleCreate}
               />
             </>

@@ -120,8 +120,8 @@ export async function createServer(
   await app.register(healthRoutes);
   await app.register(v2Routes, {
     prefix: "/api/v2",
-    webhookStore: webhookStore as WebhookStore,
-    deliveryLog: deliveryLog as DeliveryLog,
+    webhookStore,
+    deliveryLog,
   });
 
   return app;

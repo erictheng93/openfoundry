@@ -55,6 +55,24 @@ describe("Health endpoints", () => {
 // -------------------------------------------------------------------------
 
 describe("Webhook CRUD", () => {
+  it("rejects invalid destinations on create and update without changing stored configuration", async () => {
+    const hook = makeWebhook("validate-destination");
+    const create = await app.inject({
+      method: "POST",
+      url: "/api/v2/webhooks",
+      payload: { ...hook, url: "not-a-url" },
+    });
+    expect(create.statusCode).toBe(400);
+    expect(create.json().errorName).toBe("InvalidArgument");
+
+    const valid = await app.inject({ method: "POST", url: "/api/v2/webhooks", payload: hook });
+    expect(valid.statusCode).toBe(201);
+    const url = `/api/v2/webhooks/${valid.json().rid}`;
+    const update = await app.inject({ method: "PUT", url, payload: { url: "file:///example" } });
+    expect(update.statusCode).toBe(400);
+    expect((await app.inject(url)).json().url).toBe(hook.url);
+  });
+
   it("POST /api/v2/webhooks creates a webhook", async () => {
     const res = await app.inject({
       method: "POST",

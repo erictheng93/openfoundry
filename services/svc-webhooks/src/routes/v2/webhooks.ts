@@ -1,11 +1,26 @@
 import type { FastifyInstance } from "fastify";
+import { invalidArgument } from "@openfoundry/errors";
 import type { WebhookStore, WebhookEvent } from "../../store/webhook-store.js";
+import type { PgWebhookStore } from "../../store/pg-webhook-store.js";
+import type { PgDeliveryLog } from "../../store/pg-delivery-log.js";
 import type { DeliveryLog } from "../../store/delivery-log.js";
 import { deliverWebhook } from "../../delivery.js";
 
 // ---------------------------------------------------------------------------
 // Pagination helper
 // ---------------------------------------------------------------------------
+
+function validateDestination(value: string): void {
+  let destination: URL;
+  try {
+    destination = new URL(value);
+  } catch {
+    throw invalidArgument("url", "Enter a valid HTTP or HTTPS URL");
+  }
+  if (destination.protocol !== "http:" && destination.protocol !== "https:") {
+    throw invalidArgument("url", "Enter a valid HTTP or HTTPS URL");
+  }
+}
 
 function paginate<T>(items: T[], query: { pageSize?: string; pageToken?: string }) {
   const pageSize = Math.min(Math.max(parseInt(query.pageSize ?? "100", 10) || 100, 1), 1000);
@@ -24,7 +39,7 @@ function paginate<T>(items: T[], query: { pageSize?: string; pageToken?: string 
 
 export async function webhookRoutes(
   app: FastifyInstance,
-  opts: { webhookStore: WebhookStore; deliveryLog: DeliveryLog },
+  opts: { webhookStore: WebhookStore | PgWebhookStore; deliveryLog: DeliveryLog | PgDeliveryLog },
 ): Promise<void> {
   const { webhookStore, deliveryLog } = opts;
 
@@ -32,7 +47,7 @@ export async function webhookRoutes(
   app.get<{
     Querystring: { pageSize?: string; pageToken?: string };
   }>("/webhooks", async (request) => {
-    const all = webhookStore.listWebhooks();
+    const all = await webhookStore.listWebhooks();
     return paginate(all, request.query);
   });
 
@@ -45,7 +60,8 @@ export async function webhookRoutes(
       events: WebhookEvent[];
     };
   }>("/webhooks", async (request, reply) => {
-    const webhook = webhookStore.createWebhook(request.body);
+    validateDestination(request.body.url);
+    const webhook = await webhookStore.createWebhook(request.body);
     reply.status(201);
     return webhook;
   });
@@ -68,6 +84,7 @@ export async function webhookRoutes(
       status?: "ACTIVE" | "PAUSED" | "FAILED";
     };
   }>("/webhooks/:webhookRid", async (request) => {
+    if (request.body.url !== undefined) validateDestination(request.body.url);
     return webhookStore.updateWebhook(request.params.webhookRid, request.body);
   });
 
@@ -75,7 +92,7 @@ export async function webhookRoutes(
   app.delete<{
     Params: { webhookRid: string };
   }>("/webhooks/:webhookRid", async (request, reply) => {
-    webhookStore.deleteWebhook(request.params.webhookRid);
+    await webhookStore.deleteWebhook(request.params.webhookRid);
     reply.status(204);
     return;
   });
@@ -86,8 +103,8 @@ export async function webhookRoutes(
     Querystring: { pageSize?: string; pageToken?: string };
   }>("/webhooks/:webhookRid/deliveries", async (request) => {
     // Verify webhook exists
-    webhookStore.getWebhook(request.params.webhookRid);
-    const deliveries = deliveryLog.listDeliveries(request.params.webhookRid);
+    await webhookStore.getWebhook(request.params.webhookRid);
+    const deliveries = await deliveryLog.listDeliveries(request.params.webhookRid);
     return paginate(deliveries, request.query);
   });
 
@@ -95,7 +112,7 @@ export async function webhookRoutes(
   app.post<{
     Params: { webhookRid: string };
   }>("/webhooks/test/:webhookRid", async (request) => {
-    const webhook = webhookStore.getWebhook(request.params.webhookRid);
+    const webhook = await webhookStore.getWebhook(request.params.webhookRid);
     const testPayload = {
       type: "webhook.test",
       timestamp: new Date().toISOString(),

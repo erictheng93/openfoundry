@@ -1,5 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { WebhookStore, WebhookEvent } from "../../store/webhook-store.js";
+import type { PgWebhookStore } from "../../store/pg-webhook-store.js";
+import type { PgDeliveryLog } from "../../store/pg-delivery-log.js";
 import type { DeliveryLog } from "../../store/delivery-log.js";
 import { deliverWebhook } from "../../delivery.js";
 
@@ -9,7 +11,7 @@ import { deliverWebhook } from "../../delivery.js";
 
 export async function eventRoutes(
   app: FastifyInstance,
-  opts: { webhookStore: WebhookStore; deliveryLog: DeliveryLog },
+  opts: { webhookStore: WebhookStore | PgWebhookStore; deliveryLog: DeliveryLog | PgDeliveryLog },
 ): Promise<void> {
   const { webhookStore, deliveryLog } = opts;
 
@@ -23,7 +25,7 @@ export async function eventRoutes(
     const { event, payload } = request.body;
 
     // Find all active webhooks subscribed to this event
-    const webhooks = webhookStore.getWebhooksForEvent(event);
+    const webhooks = await webhookStore.getWebhooksForEvent(event);
 
     // Deliver to all matching webhooks in parallel
     const deliveries = await Promise.allSettled(

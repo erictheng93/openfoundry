@@ -2,6 +2,8 @@ import { createHmac } from "node:crypto";
 import type { StoredWebhook } from "./store/webhook-store.js";
 import type { WebhookDelivery, DeliveryLog } from "./store/delivery-log.js";
 import type { WebhookStore } from "./store/webhook-store.js";
+import type { PgWebhookStore } from "./store/pg-webhook-store.js";
+import type { PgDeliveryLog } from "./store/pg-delivery-log.js";
 
 // ---------------------------------------------------------------------------
 // Delivery engine
@@ -28,10 +30,10 @@ export async function deliverWebhook(
   webhook: StoredWebhook,
   event: string,
   payload: unknown,
-  deliveryLog: DeliveryLog,
-  webhookStore: WebhookStore,
+  deliveryLog: DeliveryLog | PgDeliveryLog,
+  webhookStore: WebhookStore | PgWebhookStore,
 ): Promise<WebhookDelivery> {
-  const delivery = deliveryLog.logDelivery(webhook.rid, event, payload);
+  const delivery = await deliveryLog.logDelivery(webhook.rid, event, payload);
   const body = JSON.stringify(payload);
 
   const headers: Record<string, string> = {
@@ -44,44 +46,33 @@ export async function deliverWebhook(
     headers["X-OpenFoundry-Signature"] = `sha256=${signPayload(body, webhook.secret)}`;
   }
 
-  let lastError: unknown;
+  let statusCode: number | undefined;
 
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-    try {
-      const response = await fetch(webhook.url, {
-        method: "POST",
-        headers,
-        body,
-        signal: AbortSignal.timeout(10_000),
-      });
+    const response = await fetch(webhook.url, {
+      method: "POST",
+      headers,
+      body,
+      signal: AbortSignal.timeout(10_000),
+    }).catch(() => undefined);
+    statusCode = response?.status;
 
-      if (response.ok) {
-        deliveryLog.markDelivered(delivery.rid, response.status);
-        webhookStore.markDelivery(webhook.rid, true);
-        return deliveryLog.getDelivery(delivery.rid);
-      }
-
-      lastError = new Error(`HTTP ${response.status}`);
-      deliveryLog.incrementAttempts(delivery.rid);
-    } catch (err) {
-      lastError = err;
-      deliveryLog.incrementAttempts(delivery.rid);
+    if (response?.ok) {
+      const delivered = await deliveryLog.markDelivered(delivery.rid, response.status);
+      await webhookStore.markDelivery(webhook.rid, true);
+      return delivered;
     }
 
-    // Exponential backoff before retry
+    // markFailed records the final attempt.
     if (attempt < MAX_RETRIES - 1) {
+      await deliveryLog.incrementAttempts(delivery.rid);
       await new Promise((resolve) =>
         setTimeout(resolve, BASE_BACKOFF_MS * Math.pow(2, attempt)),
       );
     }
   }
 
-  // All retries exhausted
-  const statusCode = lastError instanceof Error && lastError.message.startsWith("HTTP ")
-    ? parseInt(lastError.message.split(" ")[1], 10)
-    : undefined;
-
-  deliveryLog.markFailed(delivery.rid, statusCode);
-  webhookStore.markDelivery(webhook.rid, false);
-  return deliveryLog.getDelivery(delivery.rid);
+  const failed = await deliveryLog.markFailed(delivery.rid, statusCode);
+  await webhookStore.markDelivery(webhook.rid, false);
+  return failed;
 }
