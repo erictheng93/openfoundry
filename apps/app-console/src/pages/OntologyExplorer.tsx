@@ -11,6 +11,7 @@ import {
 } from "@blueprintjs/core";
 import PageHeader from "../components/PageHeader";
 import { useApi } from "../hooks/useApi";
+import { metadataItems, type OntologyFullMetadata } from "../lib/ontologyMetadata";
 
 interface Ontology {
   apiName: string;
@@ -23,20 +24,6 @@ interface OntologyListResponse {
   data: Ontology[];
 }
 
-interface ObjectType {
-  apiName: string;
-  displayName?: string;
-  description?: string;
-  primaryKey: string;
-}
-
-interface OntologyFullResponse {
-  objectTypes?: ObjectType[];
-  actionTypes?: Array<{ apiName: string; description?: string }>;
-  linkTypes?: Array<{ apiName: string; description?: string }>;
-  interfaceTypes?: Array<{ apiName: string; description?: string }>;
-}
-
 export default function OntologyExplorer() {
   const [selectedRid, setSelectedRid] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<string>("objectTypes");
@@ -44,8 +31,8 @@ export default function OntologyExplorer() {
   const { data: ontologyList, loading: listLoading } =
     useApi<OntologyListResponse>("/api/v2/ontologies");
 
-  const { data: ontologyDetail, loading: detailLoading } =
-    useApi<OntologyFullResponse>(
+  const { data: ontologyDetail, loading: detailLoading, error: detailError } =
+    useApi<OntologyFullMetadata>(
       selectedRid ? `/api/v2/ontologies/${selectedRid}/fullMetadata` : "",
     );
 
@@ -60,10 +47,10 @@ export default function OntologyExplorer() {
     setSelectedRid(String(node.id));
   }, []);
 
-  const objectTypes = ontologyDetail?.objectTypes ?? [];
-  const actionTypes = ontologyDetail?.actionTypes ?? [];
-  const linkTypes = ontologyDetail?.linkTypes ?? [];
-  const interfaceTypes = ontologyDetail?.interfaceTypes ?? [];
+  const objectTypes = metadataItems(ontologyDetail?.objectTypes);
+  const actionTypes = metadataItems(ontologyDetail?.actionTypes);
+  const linkTypes = metadataItems(ontologyDetail?.linkTypes);
+  const interfaceTypes = metadataItems(ontologyDetail?.interfaceTypes);
 
   return (
     <>
@@ -90,6 +77,8 @@ export default function OntologyExplorer() {
             />
           ) : detailLoading ? (
             <Spinner size={40} />
+          ) : detailError ? (
+            <NonIdealState icon="error" title="Could not load ontology" description={detailError.message} />
           ) : (
             <Tabs
               id="ontology-tabs"
@@ -114,7 +103,7 @@ export default function OntologyExplorer() {
                         <tr key={ot.apiName}>
                           <td>{ot.apiName}</td>
                           <td>{ot.displayName ?? "-"}</td>
-                          <td>{ot.primaryKey}</td>
+                          <td>{ot.primaryKeyApiName}</td>
                           <td>{ot.description ?? "-"}</td>
                         </tr>
                       ))}

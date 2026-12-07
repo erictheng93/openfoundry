@@ -24,6 +24,7 @@ import {
   type LinkTypeDef,
 } from "../lib/linkTypes";
 import { API_BASE_URL } from "../config";
+import { metadataItems, type OntologyFullMetadata } from "../lib/ontologyMetadata";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -31,17 +32,6 @@ import { API_BASE_URL } from "../config";
 
 interface OntologyListResponse {
   data: Array<{ rid: string; apiName: string; displayName: string }>;
-}
-
-interface ObjectTypeMetadata {
-  apiName: string;
-  displayName?: string;
-  properties: Record<string, { type: string; displayName?: string }>;
-  primaryKey: string;
-}
-
-interface FullMetadataResponse {
-  objectTypes: ObjectTypeMetadata[];
 }
 
 interface OntologyObject {
@@ -209,18 +199,18 @@ export default function ObjectExplorer() {
     data: fullMetadata,
     loading: metadataLoading,
     error: metadataError,
-  } = useApi<FullMetadataResponse>(
+  } = useApi<OntologyFullMetadata>(
     ontologyRid ? `/api/v2/ontologies/${ontologyRid}/fullMetadata` : "",
   );
 
   const objectTypes = useMemo(
-    () => (fullMetadata?.objectTypes ?? []).filter((ot: any) => ot && ot.apiName),
+    () => metadataItems(fullMetadata?.objectTypes).filter((ot) => ot && ot.apiName),
     [fullMetadata],
   );
 
   // -- Determine property fields from metadata ------------------------------
   const selectedObjectTypeDef = useMemo(
-    () => objectTypes.find((ot: any) => ot.apiName === objectType),
+    () => objectTypes.find((ot) => ot.apiName === objectType),
     [objectTypes, objectType],
   );
 

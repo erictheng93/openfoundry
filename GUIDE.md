@@ -378,8 +378,8 @@ Untuk agregasi yang sungguhan, pakai halaman Contour atau API `POST /api/v2/onto
 
 Node adalah objek, diwarnai per object type, dengan panel jumlah per tipe di kiri.
 
-Halaman ini **belum menggambar satu edge pun**, meski link type dan link instance-nya ada.
-Lihat [Batasan yang Diketahui](#batasan-yang-diketahui).
+Edge menghubungkan objek sumber dan objek terkait yang sama-sama dimuat ke grafik.
+Grafik memuat hingga 100 objek per tipe. Lihat [Batasan yang Diketahui](#batasan-yang-diketahui) untuk batas permintaan link.
 
 ### Contour (`/contour`)
 
@@ -891,9 +891,7 @@ Semuanya nyata pada `master` saat panduan ini ditulis.
 
 **Konsol**
 
-3. **Network Graph tidak pernah menggambar edge.** Ada dua sebab yang berdiri sendiri.
-   Pertama, halaman itu membaca `sourceObjectType` dan `targetPrimaryKey` dari respons `.../links/:lt`, padahal respons itu berisi objek terkait dan tidak punya field tersebut.
-   Kedua, halaman itu menembak satu permintaan per pasangan objek dan link type, sehingga menabrak batas laju gateway dan sebagian besar permintaannya dijawab 429.
+3. **Network Graph dapat menampilkan sebagian edge.** Halaman ini membaca halaman pertama objek terkait untuk setiap pasangan objek sumber dan link type. Jika gateway menjawab 429, grafik menampilkan edge yang sudah dimuat beserta peringatan.
 4. Baris ringkasan agregat di Object Explorer rusak dalam dua lapis.
     Ia hanya dipicu oleh tipe properti huruf besar (`INTEGER`), sedangkan skrip demo mendeklarasikan huruf kecil (`integer`), jadi untuk data demo ia tidak pernah muncul.
     Ketika dipicu dengan tipe huruf besar, ia menampilkan `type: COUNT` dan `value: <n>`: konsol membaca `data[0].metrics` berupa objek, sementara layanan mengembalikan daftar datar `{type, property, value}`, sehingga metrik avg dan sum hilang.

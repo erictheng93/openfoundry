@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   ButtonGroup,
+  Callout,
   Card,
   Colors,
   HTMLSelect,
@@ -10,6 +11,12 @@ import {
   Tag,
 } from "@blueprintjs/core";
 import { API_BASE_URL } from "../config";
+import { apiErrorMessage } from "../lib/apiError";
+import {
+  metadataItems,
+  type LinkTypeMetadata,
+  type OntologyFullMetadata,
+} from "../lib/ontologyMetadata";
 
 /* ---------- types ---------- */
 
@@ -17,21 +24,6 @@ interface OntologyObject {
   primaryKey: string;
   objectType: string;
   properties: Record<string, unknown>;
-}
-
-interface LinkInstance {
-  sourceObjectType: string;
-  sourcePrimaryKey: string;
-  linkType: string;
-  targetObjectType: string;
-  targetPrimaryKey: string;
-}
-
-interface LinkTypeDef {
-  apiName: string;
-  objectTypeApiName: string;
-  linkedObjectTypeApiName: string;
-  cardinality: string;
 }
 
 interface GraphNode {
@@ -161,9 +153,11 @@ export default function NetworkGraph() {
   const [ontologyRid, setOntologyRid] = useState("");
   const [ontologies, setOntologies] = useState<{ rid: string; apiName: string }[]>([]);
   const [allObjects, setAllObjects] = useState<OntologyObject[]>([]);
-  const [linkTypes, setLinkTypes] = useState<LinkTypeDef[]>([]);
-  const [links, setLinks] = useState<LinkInstance[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [linkTypes, setLinkTypes] = useState<LinkTypeMetadata[]>([]);
+  const [links, setLinks] = useState<GraphEdge[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [linkLoadError, setLinkLoadError] = useState<string | null>(null);
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
   const [hoveredNode, setHoveredNode] = useState<string | null>(null);
   const [draggingNode, setDraggingNode] = useState<string | null>(null);
@@ -179,86 +173,115 @@ export default function NetworkGraph() {
   const WIDTH = 1200;
   const HEIGHT = 700;
 
-  const token = localStorage.getItem("token") ?? "";
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-
   // Fetch ontologies on mount
   useEffect(() => {
-    fetch(`${API_BASE_URL}/api/v2/ontologies`, { headers })
-      .then((r) => r.json())
-      .then((d) => {
-        const list = d.data ?? [];
+    const controller = new AbortController();
+    const { signal } = controller;
+    fetch(`${API_BASE_URL}/api/v2/ontologies`, { signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await apiErrorMessage(response));
+        const { data: list } = (await response.json()) as { data: typeof ontologies };
+        if (signal.aborted) return;
         setOntologies(list);
         if (list.length > 0) setOntologyRid(list[0].rid);
+        else setLoading(false);
       })
-      .catch(() => {});
+      .catch((error: Error) => {
+        if (signal.aborted) return;
+        setLoadError(error.message);
+        setLoading(false);
+      });
+    return () => controller.abort();
   }, []);
 
   // Fetch objects + links when ontology selected
   useEffect(() => {
     if (!ontologyRid) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const ontologyUrl = `${API_BASE_URL}/api/v2/ontologies/${encodeURIComponent(ontologyRid)}`;
     setLoading(true);
+    setLoadError(null);
+    setLinkLoadError(null);
+    setSelectedNode(null);
+    setHoveredNode(null);
+    setDraggingNode(null);
+    setHiddenTypes(new Set());
 
     const fetchAll = async () => {
-      // Get metadata (object types + link types)
-      const metaRes = await fetch(
-        `${API_BASE_URL}/api/v2/ontologies/${ontologyRid}/fullMetadata`,
-        { headers },
-      );
-      const meta = await metaRes.json();
-      const objectTypeNames: string[] = (meta.objectTypes ?? []).map(
-        (ot: { apiName: string }) => ot.apiName,
-      );
-      setLinkTypes(meta.linkTypes ?? []);
+      const metaRes = await fetch(`${ontologyUrl}/fullMetadata`, { signal });
+      if (!metaRes.ok) throw new Error(await apiErrorMessage(metaRes));
+      const metadata = (await metaRes.json()) as OntologyFullMetadata;
+      const definitions = metadataItems(metadata.linkTypes);
 
-      // Fetch all objects of every type
-      const objectPromises = objectTypeNames.map(async (typeName) => {
-        const res = await fetch(
-          `${API_BASE_URL}/api/v2/ontologies/${ontologyRid}/objects/${typeName}?pageSize=100`,
-          { headers },
+      const objectPromises = metadataItems(metadata.objectTypes).map(async ({ apiName }) => {
+        const response = await fetch(
+          `${ontologyUrl}/objects/${encodeURIComponent(apiName)}?pageSize=100`,
+          { signal },
         );
-        const data = await res.json();
-        return (data.data ?? []).map((o: any) => ({
-          ...o,
-          objectType: typeName,
-        }));
+        if (!response.ok) throw new Error(await apiErrorMessage(response));
+        const { data } = (await response.json()) as { data: OntologyObject[] };
+        return data;
       });
-      const allObjArrays = await Promise.all(objectPromises);
-      const objs: OntologyObject[] = allObjArrays.flat();
-      setAllObjects(objs);
+      const objects = (await Promise.all(objectPromises)).flat();
+      const nodeIds = new Set(objects.map((object) => `${object.objectType}:${object.primaryKey}`));
+      const populatedTypes = new Set(objects.map((object) => object.objectType));
+      const lookups = definitions.flatMap((linkType) =>
+        populatedTypes.has(linkType.linkedObjectTypeApiName)
+          ? objects.filter((object) => object.objectType === linkType.objectTypeApiName)
+              .map((object) => ({ object, linkType }))
+          : [],
+      );
+      const edges: GraphEdge[] = [];
+      let partialError: string | null = null;
 
-      // Fetch all links for each link type
-      const allLinks: LinkInstance[] = [];
-      for (const lt of meta.linkTypes ?? []) {
-        const sourceType = lt.objectTypeApiName;
-        const sourceObjs = objs.filter((o) => o.objectType === sourceType);
-        for (const sObj of sourceObjs) {
-          try {
-            const res = await fetch(
-              `${API_BASE_URL}/api/v2/ontologies/${ontologyRid}/objects/${sourceType}/${sObj.primaryKey}/links/${lt.apiName}`,
-              { headers },
-            );
-            const data = await res.json();
-            if (data.data) allLinks.push(...data.data);
-          } catch {
-            // skip
+      for (const { object, linkType } of lookups) {
+        try {
+          const path = [object.objectType, object.primaryKey].map(encodeURIComponent).join("/");
+          const response = await fetch(
+            `${ontologyUrl}/objects/${path}/links/${encodeURIComponent(linkType.apiName)}`,
+            { signal },
+          );
+          if (!response.ok) {
+            partialError = await apiErrorMessage(response);
+            if (response.status === 429) break;
+            continue;
           }
+          const { data } = (await response.json()) as { data: OntologyObject[] };
+          for (const linkedObject of data) {
+            const target = `${linkedObject.objectType}:${linkedObject.primaryKey}`;
+            if (nodeIds.has(target)) {
+              edges.push({
+                source: `${object.objectType}:${object.primaryKey}`,
+                target,
+                linkType: linkType.apiName,
+              });
+            }
+          }
+        } catch (error) {
+          if (signal.aborted) return;
+          partialError = error instanceof Error ? error.message : String(error);
         }
       }
-      setLinks(allLinks);
-      setLoading(false);
+      if (signal.aborted) return;
+      setAllObjects(objects);
+      setLinkTypes(definitions);
+      setLinks(edges);
+      setLinkLoadError(partialError);
     };
 
-    fetchAll().catch(() => setLoading(false));
+    void fetchAll()
+      .catch((error: Error) => {
+        if (!signal.aborted) setLoadError(error.message);
+      })
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
   }, [ontologyRid]);
 
   // Build graph from objects + links
   useEffect(() => {
-    if (allObjects.length === 0) return;
-
     // Group objects by type for initial positioning
     const typeGroups = new Map<string, OntologyObject[]>();
     for (const obj of allObjects) {
@@ -291,14 +314,8 @@ export default function NetworkGraph() {
       });
     });
 
-    const edges: GraphEdge[] = links.map((link) => ({
-      source: `${link.sourceObjectType}:${link.sourcePrimaryKey}`,
-      target: `${link.targetObjectType}:${link.targetPrimaryKey}`,
-      linkType: link.linkType,
-    }));
-
     nodesRef.current = nodes;
-    edgesRef.current = edges;
+    edgesRef.current = links;
     forceRender((n) => n + 1);
   }, [allObjects, links]);
 
@@ -474,7 +491,14 @@ export default function NetworkGraph() {
         </span>
       </div>
 
-      {allObjects.length === 0 ? (
+      {linkLoadError && (
+        <Callout intent="warning" title="Some links could not be loaded">
+          {linkLoadError}
+        </Callout>
+      )}
+      {loadError ? (
+        <NonIdealState icon="error" title="Could not load network graph" description={loadError} />
+      ) : allObjects.length === 0 ? (
         <NonIdealState
           icon="graph"
           title="No data"
