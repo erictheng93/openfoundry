@@ -13,8 +13,8 @@ Run `npx turbo run build --continue` to see every failure at once; plain `build`
 files in the repo, not `turbo run lint`. There is no per-package `lint` script and no per-package
 eslint config on purpose - one root `eslint.config.mjs` means no package can silently opt out,
 which is exactly how this task's predecessor reported 21/21 green while checking zero files.
-It is green at 0 errors with 225 warnings outstanding (181 `no-explicit-any`, 33 `no-unused-vars`,
-11 `react-hooks/exhaustive-deps`); only errors fail the run, so a growing warning count is
+It is green at 0 errors with 181 warnings outstanding (142 `no-explicit-any`, 33 `no-unused-vars`,
+6 `react-hooks/exhaustive-deps`); only errors fail the run, so a growing warning count is
 visible but unguarded.
 `no-console` is off for `scripts/`, `services/` and `tests/`, plus three library modules whose
 job is printing (`packages/logging/src/logger.ts`, `packages/redis/src/client.ts`,
