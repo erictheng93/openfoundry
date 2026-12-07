@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Button,
+  Callout,
   Card,
   Elevation,
   HTMLTable,
@@ -9,6 +11,7 @@ import {
 } from "@blueprintjs/core";
 import PageHeader from "../components/PageHeader";
 import { API_BASE_URL } from "../config";
+import { apiErrorMessage } from "../lib/apiError";
 
 /* ------------------------------------------------------------------ */
 /*  Types (mapped from Kelava ERP)                                     */
@@ -97,40 +100,42 @@ interface DashboardState {
   totalRoadPlans: number;
 }
 
-async function fetchAllObjects<T>(ontologyRid: string, objectType: string, pageSize = 500): Promise<T[]> {
-  const all: T[] = [];
-  let pageToken: string | undefined;
-  do {
-    const body: Record<string, unknown> = {
-      objectSet: { type: "base", objectType },
-      pageSize,
-    };
-    if (pageToken) body.pageToken = pageToken;
-    const res = await fetch(`${API_BASE_URL}/api/v2/ontologies/${ontologyRid}/objectSets/loadObjects`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) break;
-    const data = await res.json();
-    all.push(...(data.data ?? []).map((o: { properties: T }) => o.properties));
-    pageToken = data.nextPageToken;
-  } while (pageToken);
-  return all;
+interface ObjectPage<T> {
+  data: Array<{ properties: T }>;
+  nextPageToken?: string;
+  totalCount: number;
 }
 
-async function fetchCount(ontologyRid: string, objectType: string): Promise<number> {
-  const res = await fetch(`${API_BASE_URL}/api/v2/ontologies/${ontologyRid}/objectSets/aggregate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      objectSet: { type: "base", objectType },
-      aggregation: [{ type: "count" }],
-    }),
-  });
-  if (!res.ok) return 0;
-  const data = await res.json();
-  return data.data?.[0]?.value ?? data.data?.[0]?.metrics?.count ?? 0;
+async function fetchObjectPage<T>(
+  ontologyRid: string,
+  objectType: string,
+  query: URLSearchParams,
+  signal: AbortSignal,
+): Promise<ObjectPage<T>> {
+  const path = `/api/v2/ontologies/${encodeURIComponent(ontologyRid)}/objects/${objectType}`;
+  const res = await fetch(`${API_BASE_URL}${path}?${query}`, { signal });
+  if (!res.ok) throw new Error(`${objectType}: ${await apiErrorMessage(res)}`);
+  const page = (await res.json()) as ObjectPage<T>;
+  if (!Array.isArray(page.data) || typeof page.totalCount !== "number") {
+    throw new Error(`${objectType}: invalid object list response.`);
+  }
+  return page;
+}
+
+async function fetchAllObjects<T>(ontologyRid: string, objectType: string, signal: AbortSignal): Promise<T[]> {
+  const all: T[] = [];
+  const query = new URLSearchParams({ pageSize: "500" });
+  while (true) {
+    const page = await fetchObjectPage<T>(ontologyRid, objectType, query, signal);
+    all.push(...page.data.map(({ properties }) => properties));
+    if (!page.nextPageToken) return all;
+    query.set("pageToken", page.nextPageToken);
+  }
+}
+
+async function fetchCount(ontologyRid: string, objectType: string, signal: AbortSignal): Promise<number> {
+  const page = await fetchObjectPage(ontologyRid, objectType, new URLSearchParams({ pageSize: "1" }), signal);
+  return page.totalCount;
 }
 
 /* ------------------------------------------------------------------ */
@@ -144,51 +149,64 @@ export default function SanocareDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [state, setState] = useState<DashboardState | null>(null);
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
+  const refreshRequest = useRef<AbortController | null>(null);
 
   const loadData = useCallback(async () => {
+    if (refreshRequest.current) return;
+    const request = new AbortController();
+    refreshRequest.current = request;
+    const { signal } = request;
     setLoading(true);
     setError(null);
     try {
-      const ontRes = await fetch(`${API_BASE_URL}/api/v2/ontologies`);
-      if (!ontRes.ok) throw new Error(`API error: ${ontRes.status}`);
-      const ontData = await ontRes.json();
-      const ont = (ontData.data ?? []).find(
-        (o: { apiName: string }) => o.apiName === "sanocare-kelava",
+      const ontRes = await fetch(
+        `${API_BASE_URL}/api/v2/ontologies/sanocare-kelava`, { signal },
       );
-      if (!ont) {
-        setState(null);
-        setLoading(false);
+      if (ontRes.status === 404) {
+        if (!signal.aborted) setState(null);
         return;
       }
-      const rid = ont.rid;
+      if (!ontRes.ok) throw new Error(await apiErrorMessage(ontRes));
+      const { rid } = (await ontRes.json()) as { rid: string };
 
-      const [kpis, flags, roadPlans, technicians, totalCustomers, totalVisits, totalRoadPlans] =
+      const [kpis, flags, roadPlans, technicians, totalCustomers, totalVisits] =
         await Promise.all([
-          fetchAllObjects<KelavaKPI>(rid, "KelavaKPI"),
-          fetchAllObjects<KelavaFlag>(rid, "KelavaFlag"),
-          fetchAllObjects<KelavaRoadPlan>(rid, "KelavaRoadPlan"),
-          fetchAllObjects<KelavaTechnician>(rid, "KelavaTechnician"),
-          fetchCount(rid, "KelavaCustomer"),
-          fetchCount(rid, "KelavaVisit"),
-          fetchCount(rid, "KelavaRoadPlan"),
+          fetchAllObjects<KelavaKPI>(rid, "KelavaKPI", signal),
+          fetchAllObjects<KelavaFlag>(rid, "KelavaFlag", signal),
+          fetchAllObjects<KelavaRoadPlan>(rid, "KelavaRoadPlan", signal),
+          fetchAllObjects<KelavaTechnician>(rid, "KelavaTechnician", signal),
+          fetchCount(rid, "KelavaCustomer", signal),
+          fetchCount(rid, "KelavaVisit", signal),
         ]);
 
-      setState({ kpis, flags, roadPlans, technicians, totalCustomers, totalVisits, totalRoadPlans });
+      if (signal.aborted) return;
+      setState({
+        kpis, flags, roadPlans, technicians, totalCustomers, totalVisits,
+        totalRoadPlans: roadPlans.length,
+      });
       setLastRefresh(new Date());
     } catch (err) {
-      console.error("Failed to load Sanocare dashboard:", err);
-      setError(err instanceof Error ? err.message : "Failed to load dashboard");
+      if (!signal.aborted) {
+        setError(err instanceof Error ? err.message : "Failed to load dashboard");
+        request.abort();
+      }
     } finally {
-      setLoading(false);
+      if (refreshRequest.current === request) {
+        refreshRequest.current = null;
+        setLoading(false);
+      }
     }
   }, []);
 
-  useEffect(() => { void loadData(); }, [loadData]);
-
   // Auto-refresh every 5 minutes
   useEffect(() => {
+    void loadData();
     const timer = setInterval(() => { void loadData(); }, REFRESH_INTERVAL_MS);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      refreshRequest.current?.abort();
+      refreshRequest.current = null;
+    };
   }, [loadData]);
 
   if (loading && !state) {
@@ -208,9 +226,7 @@ export default function SanocareDashboard() {
           <Icon icon="error" intent="danger" size={20} style={{ marginRight: 8 }} />
           <strong>Error:</strong> {error}
           <div style={{ marginTop: 12 }}>
-            <button onClick={() => void loadData()} style={{ cursor: "pointer" }}>
-              Retry
-            </button>
+            <Button text="Retry" onClick={() => void loadData()} />
           </div>
         </Card>
       </div>
@@ -220,7 +236,11 @@ export default function SanocareDashboard() {
   if (!state) {
     return (
       <div style={{ padding: 24 }}>
-        <PageHeader title="Sanocare Operations" subtitle="Sanocare Kelava ontology not found. Run sync-kelava.sh first." />
+        <PageHeader
+          title="Sanocare Operations"
+          subtitle="Sanocare Kelava ontology not found. Run sync-kelava.sh first."
+          actions={<Button minimal icon="refresh" text="Refresh" onClick={() => void loadData()} />}
+        />
       </div>
     );
   }
@@ -263,13 +283,19 @@ export default function SanocareDashboard() {
         subtitle={`Live data from Kelava ERP${lastRefresh ? ` — last refresh ${lastRefresh.toLocaleTimeString("id-ID")}` : ""}`}
         actions={
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            {loading && <Spinner size={16} />}
-            <Tag large intent="primary" icon="pulse" style={{ fontSize: 13 }}>
-              LIVE
+            <Button minimal icon="refresh" text="Refresh" loading={loading} onClick={() => void loadData()} />
+            <Tag large intent={error ? "warning" : "primary"} icon="pulse" style={{ fontSize: 13 }}>
+              {error ? "STALE" : "LIVE"}
             </Tag>
           </div>
         }
       />
+
+      {error && (
+        <Callout intent="warning" title="Could not refresh Sanocare data" style={{ marginBottom: 16 }}>
+          {error} Showing the data from the last successful refresh.
+        </Callout>
+      )}
 
       {/* ── KPI Cards ─────────────────────────────────────────── */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 12, marginBottom: 20 }}>
