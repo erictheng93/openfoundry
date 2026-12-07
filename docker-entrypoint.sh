@@ -37,10 +37,10 @@ fi
 # Start backend services using pnpm
 echo ""
 echo "-> Starting backend services..."
-SERVICES=(svc-ontology svc-objects svc-multipass svc-admin svc-actions svc-datasets svc-functions svc-aip svc-sentinel svc-gateway)
+SERVICES=(svc-ontology svc-objects svc-multipass svc-admin svc-actions svc-datasets svc-compass svc-functions svc-aip svc-webhooks svc-sentinel svc-gateway)
 for svc in "${SERVICES[@]}"; do
   (
-    # Sentinel's demo scheduler expects synchronous monitor and execution stores.
+    # Keep the demo's monitors, execution history, and notifications in memory.
     if [ "$svc" = svc-sentinel ]; then
       unset DATABASE_URL
     fi
@@ -50,27 +50,31 @@ for svc in "${SERVICES[@]}"; do
 done
 
 echo "-> Waiting for services to boot..."
-sleep 15
 
-# Check services by attempting HTTP connections
+PORTS=(8080 8081 8082 8083 8084 8085 8086 8087 8088 8089 8091 8092)
+NAMES=(gateway ontology objects actions multipass datasets compass admin functions webhooks sentinel aip)
+deadline=$((SECONDS + 90))
+wait_for_health() {
+  local port="$1"
+  until curl --max-time 2 -fsS "http://localhost:${port}/status/health" >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then
+      return 1
+    fi
+    sleep 1
+  done
+}
+
 echo ""
 echo "-> Service status:"
-PORTS=(8080 8081 8082 8083 8084 8085 8087 8088 8091 8092)
-NAMES=(gateway ontology objects actions multipass datasets admin functions sentinel aip)
 ALL_OK=true
 for i in "${!PORTS[@]}"; do
   port="${PORTS[$i]}"
   name="${NAMES[$i]}"
-  if curl -sf "http://localhost:${port}/" >/dev/null 2>&1 || curl -sf "http://localhost:${port}/health" >/dev/null 2>&1; then
+  if wait_for_health "$port"; then
     printf "  + svc-%-12s :%s\n" "$name" "$port"
   else
-    # Service might be up but not responding to / or /health — check if port is listening
-    if timeout 2 bash -c "echo > /dev/tcp/localhost/$port" 2>/dev/null; then
-      printf "  + svc-%-12s :%s\n" "$name" "$port"
-    else
-      printf "  - svc-%-12s :%s  FAILED — check /tmp/svc-%s.log\n" "$name" "$port" "$name"
-      ALL_OK=false
-    fi
+    printf "  - svc-%-12s :%s  FAILED — check /tmp/svc-%s.log\n" "$name" "$port" "$name"
+    ALL_OK=false
   fi
 done
 
@@ -83,6 +87,7 @@ if [ "$ALL_OK" = false ]; then
       echo "   $svc: $err"
     fi
   done
+  exit 1
 fi
 
 # Seed data
@@ -94,12 +99,18 @@ if [ "$RESEED" = true ]; then
   rm -f /tmp/openfoundry-data/link-store.json
   echo "-> Seeding pest control data..."
   bash "$ROOT/scripts/demo/seed-pest-control.sh" 2>&1 | grep -E "ontology|types|Inserting|links|Done|Error" | head -20
-elif curl -fsS http://localhost:8081/api/v2/ontologies | \
-  python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin)["data"] else 1)'; then
-  echo "-> Data persisted from previous run, skipping seed"
 else
-  echo "-> Seeding pest control data..."
-  bash "$ROOT/scripts/demo/seed-pest-control.sh" 2>&1 | grep -E "ontology|types|Inserting|links|Done|Error" | head -20
+  if ! ontology_count=$(curl --max-time 10 -fsS http://localhost:8081/api/v2/ontologies | \
+    python3 -c 'import json, sys; print(len(json.load(sys.stdin)["data"]))'); then
+    echo "** Could not check for persisted ontologies. Startup aborted before seeding." >&2
+    exit 1
+  fi
+  if (( ontology_count > 0 )); then
+    echo "-> Data persisted from previous run, skipping seed"
+  else
+    echo "-> Seeding pest control data..."
+    bash "$ROOT/scripts/demo/seed-pest-control.sh" 2>&1 | grep -E "ontology|types|Inserting|links|Done|Error" | head -20
+  fi
 fi
 
 # Start frontend — bind to 0.0.0.0 so it's accessible from outside the container
