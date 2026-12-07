@@ -9,11 +9,9 @@
 
 ## What is OpenFoundry?
 
-OpenFoundry is a fully functional, local emulator of the Palantir Foundry platform. It implements real Foundry-compatible API endpoints backed by in-memory storage, letting you develop, test, and demo Foundry-based applications without access to a live Foundry stack.
+OpenFoundry implements a subset of Palantir Foundry's APIs for local development, testing, and demos. It includes a Vite console and a pest control demo ontology.
 
-It runs 10 backend services + a Vite-powered frontend console, seeds a realistic pest control ontology with 47 objects, and starts with a single command.
-
-> **Storage note:** With `DATABASE_URL` set (see `.env.example`), services store data in PostgreSQL; `start.sh` brings up the `postgres` container from `docker-compose.yml` when Docker is available. Without it, data is held in memory and persisted to `/tmp/openfoundry-data/`, and restarting services re-seeds from scratch unless those data files exist.
+See the [user guide](GUIDE.md) for workflows and [known limitations](GUIDE.md#batasan-yang-diketahui).
 
 ---
 
@@ -21,13 +19,14 @@ It runs 10 backend services + a Vite-powered frontend console, seeds a realistic
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/openfoundry/openfoundry.git
+git clone https://github.com/erictheng93/openfoundry.git
 cd openfoundry
 
 # 2. Install dependencies
 pnpm install
 
-# 3. Start everything (backend services + seed data + frontend)
+# 3. Build workspace packages and start the host demo
+pnpm build
 bash start.sh
 
 # Console:  http://localhost:3000
@@ -35,7 +34,9 @@ bash start.sh
 # Login:    admin / admin123
 ```
 
-That's it. Docker and PostgreSQL are optional: if Docker is running, `start.sh` starts the `postgres` container for persistence; otherwise everything runs in-process with in-memory storage. Redis is never required.
+For a host-based demo, leave `DATABASE_URL` unset. Services then use in-memory or local file storage, depending on the service. When Docker is available, `start.sh` attempts to start PostgreSQL. Services that support PostgreSQL use it when `DATABASE_URL` is configured.
+
+`start.sh` stops processes listening on its startup ports. Check for other applications using those ports before running it.
 
 To re-seed data from scratch:
 
@@ -45,40 +46,42 @@ bash start.sh --reseed
 
 ---
 
-## Docker Deployment
+## Local Docker Demo
 
-Run the entire platform in a single Docker container -- no Node.js or pnpm install required on your machine.
+Docker Compose starts the console and nine backend services in one container and PostgreSQL in a second container. Docker Desktop or Docker Engine with the Compose plugin is sufficient.
 
-```bash
-# Build and start (first run takes a few minutes to install deps)
-docker compose up --build
+Add these settings to `.env` in the repository root. If the file already exists, edit it in place.
 
-# Then open http://localhost:3000
-# Login: admin / admin123
+```dotenv
+OPENFOUNDRY_BIND_HOST=127.0.0.1
+OPENFOUNDRY_NODE_ENV=development
 ```
 
-To pass API keys for real LLM integration in AIP Chat:
+Compose publishes the console on port `3000`, the gateway on `8080`, and PostgreSQL on `5434`. If Windows reserves `5434` or another service uses `8080`, set the affected host ports in `.env` to available alternatives, for example `POSTGRES_HOST_PORT=15434` and `GATEWAY_HOST_PORT=18080`. The console proxies API and OAuth requests to the gateway inside its container.
 
 ```bash
-# Copy the example and fill in your keys
-cp .env.example .env
-# Edit .env to set ANTHROPIC_API_KEY or OPENAI_API_KEY
-
-# Docker Compose automatically reads .env
-docker compose up --build
+docker compose up --build -d
+docker compose ps
+docker compose logs -f openfoundry
 ```
 
-To stop:
+When the console is ready, open [http://localhost:3000](http://localhost:3000), select **Login with OAuth**, and sign in with `admin` / `admin123`. Use `localhost` in the browser because the demo OAuth client registers the exact callback `http://localhost:3000/login`.
+
+An **Unknown application** error means Multipass could not find the OAuth client. Check the demo settings above and rerun Compose to apply them. For production sign-in, follow the [deployment guide](GUIDE.md#panduan-deploy-untuk-client) to register the OAuth client and create an administrator account.
+
+For AIP Chat with an external model, set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env` and rerun Compose.
+
+To stop the demo and keep its data:
 
 ```bash
 docker compose down
 ```
 
-Data is persisted in a Docker volume (`openfoundry-data`). To reset and re-seed:
+Compose stores data in `pgdata` and `openfoundry-data`. The following commands delete both volumes and seed a fresh demo:
 
 ```bash
 docker compose down -v
-docker compose up --build
+docker compose up --build -d
 ```
 
 ---
@@ -87,8 +90,8 @@ docker compose up --build
 
 | Category | What Works |
 |----------|-----------|
-| **Backend Services** | 10 services running (gateway, ontology, objects, actions, multipass, datasets, admin, functions, aip, sentinel) |
-| **Pest Control Ontology** | 47 objects across 7 types (PestControlOrder, TechnicianAssignment, Customer, etc.) |
+| **Backend Services** | 9 services in the root Compose demo. `start.sh` also starts Sentinel. |
+| **Pest Control Ontology** | 47 objects across 7 types, including Customer, Technician, and ServiceJob |
 | **SearchJsonQueryV2** | 13 filter operators (eq, gt, lt, gte, lte, isNull, contains, startsWith, and, or, not, prefix, anyTerm) |
 | **ObjectSet loadObjects** | 7 ObjectSet types (base, filter, union, intersect, subtract, searchAround, staticSet) |
 | **Aggregations** | 6 metrics (min, max, avg, sum, count, approximateDistinct) |
@@ -97,9 +100,10 @@ docker compose up --build
 | **Linked Objects** | 8 link types with linked object navigation via searchAround |
 | **AIP Chat** | Multi-turn chat with smart mock LLM that understands the ontology |
 | **Workshop** | Operational dashboard with live object counts and status |
-| **Compass** | Resource tree browser (spaces, projects, folders) |
+| **Compass** | Resource tree browser backed by separately started `svc-compass` |
 | **Pipeline Builder** | 5 pre-built pipelines with DAG visualization |
 | **Datasets** | 5 seeded datasets with branch and file management |
+| **Connectivity** | API routes for connections, JDBC drivers, and imports |
 | **Functions** | 3 seeded TypeScript functions with execute endpoint |
 
 ---
@@ -129,7 +133,8 @@ docker compose up --build
               |   :8088    |  |   :8091    |  |   :8092    |
               +------------+  +------------+  +------------+
 
-   Services use PostgreSQL when DATABASE_URL is set, in-memory storage otherwise
+   Sentinel is started by start.sh.
+   Services with PostgreSQL stores use them when DATABASE_URL is set.
 ```
 
 ---
@@ -155,7 +160,7 @@ docker compose up --build
 
 ## API Compatibility
 
-All endpoints are served through the gateway at `http://localhost:8080`.
+The gateway listens at `http://localhost:8080` by default. Use the published `GATEWAY_HOST_PORT` when customized in Docker. Routes require their corresponding backend service.
 Most follow Palantir's `/api/v2` prefix convention; a subset of the ontology, object, action and dataset
 operations is also served under Palantir's older `/api/v1` prefix, listed at the end of this section.
 
@@ -272,8 +277,7 @@ would have gone.
 ### Authentication
 
 ```
-POST   /api/v2/auth/token                              Get access token (OAuth2)
-GET    /api/v2/auth/me                                 Get current user
+GET    /multipass/api/auth/me                         Get current user
 POST   /multipass/api/oauth2/token                     OAuth2 token endpoint
 GET    /multipass/api/oauth2/authorize                 OAuth2 authorize: sign-in page
 POST   /multipass/api/oauth2/authorize                 Sign-in form submission (redirects with a code)
@@ -281,11 +285,13 @@ POST   /multipass/api/oauth2/authorize                 Sign-in form submission (
 
 ---
 
-## Login Credentials
+## Demo Login Credentials
 
 | Username | Password | Role |
 |----------|----------|------|
 | `admin` | `admin123` | Administrator |
+
+These credentials are available in development mode.
 
 ---
 
@@ -298,22 +304,16 @@ openfoundry/
 |   +-- app-docs/             Documentation site
 |   +-- app-workshop/         Low-code page builder
 +-- conjure/                  Conjure YAML service definitions
-+-- db/                       Database schemas (not used at runtime)
++-- db/                       PostgreSQL migrations
 +-- deploy/                   Docker and Helm deployment configs
-+-- packages/                 Shared libraries (28 packages)
++-- packages/                 Shared libraries and SDKs
 +-- scripts/                  Build, migration, and seed scripts
-+-- services/                 Microservices (13 defined, 10 active)
++-- services/                 Backend service implementations
 +-- tests/                    Integration and end-to-end tests
 +-- start.sh                  One-command startup script
 +-- turbo.json                Turborepo pipeline config
 +-- pnpm-workspace.yaml       pnpm workspace definition
 ```
-
----
-
-## Screenshots
-
-> Screenshots coming soon. Start the platform with `bash start.sh` and visit http://localhost:3000 to see the console.
 
 ---
 
@@ -342,7 +342,7 @@ pnpm typecheck
 
 - **Node.js** >= 20.0.0
 - **pnpm** >= 10.27.0
-- **Docker** (optional) -- only for the PostgreSQL container that makes data survive a restart
+- **Docker** with Compose for the Docker demo, or optionally for PostgreSQL when running services on the host
 
 ---
 
